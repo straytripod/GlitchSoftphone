@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.history import CallRecord, Direction, Result
-from app.ui.theme import LAMP_RED
+from app.ui.theme import LAMP_RED, plain_tooltip
 
 if TYPE_CHECKING:  # type hint only; keeps this module importable without pjsua2
     from app.services.phone_service import PhoneService
@@ -102,7 +102,7 @@ class HistoryTab(QWidget):
             item = QListWidgetItem(entry_text(record, now))
             item.setData(Qt.UserRole, record)
             if record.reason:
-                item.setToolTip(record.reason)  # e.g. "486 Busy Here"
+                item.setToolTip(plain_tooltip(record.reason))  # e.g. "486 Busy Here"
             if record.result is Result.MISSED:
                 item.setForeground(QBrush(MISSED_COLOR))
             self._list.addItem(item)

@@ -16,13 +16,20 @@ FusionPBX the marker goes in Call-Info:
   Call-Info: <sip:pbx>;answer-after=0;intercom
 
 See docs/FUSIONPBX.md for the dialplan change.
+
+These headers are only *requests*. Anyone who can reach the phone's SIP
+port can write them, so the engine honours them only for INVITEs from the
+PBX (app/sip/trust.py), and opens the microphone for an intercom only when
+the INVITE also came over TLS ("secure"). Otherwise an intercom is answered
+with the microphone muted, and the user unmutes to talk back.
 """
 
 import re
 from dataclasses import dataclass
 from enum import Enum
 
-_ANSWER_AFTER_RE = re.compile(r"answer-after\s*=\s*(\d+)", re.IGNORECASE)
+_ANSWER_AFTER_RE = re.compile(r"answer-after\s*=\s*(\d{1,6})", re.IGNORECASE)
+MAX_DELAY_S = 10   # a huge answer-after would overflow Qt's timer
 _AUTO_ALERTS = ("auto answer", "auto-answer", "autoanswer", "ring answer", "intercom")
 
 
@@ -34,7 +41,9 @@ class AutoKind(Enum):
 @dataclass(frozen=True)
 class AutoAnswer:
     kind: AutoKind
-    delay_s: int = 0        # the PBX's answer-after, in seconds
+    delay_s: int = 0        # the PBX's answer-after, in seconds (capped)
+    # From the PBX over TLS: the microphone may open. Set by the engine.
+    secure: bool = False
 
 
 def _headers(whole_msg: str) -> list[tuple[str, str]]:
@@ -55,7 +64,7 @@ def classify_auto_answer(whole_msg: str) -> AutoAnswer | None:
         if name == "call-info":
             match = _ANSWER_AFTER_RE.search(value)
             if match:
-                auto, delay = True, int(match.group(1))
+                auto, delay = True, min(int(match.group(1)), MAX_DELAY_S)
                 markers.append(value.lower())
         elif name == "alert-info":
             text = value.lower()

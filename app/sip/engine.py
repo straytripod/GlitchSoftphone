@@ -5,7 +5,14 @@ call poll() regularly from one thread (the Qt main thread, via a timer).
 Every PJSIP callback (registration, calls, BLF) then runs inside poll() on
 that thread, so no locking or cross-thread hand-off is needed. Audio and RTP
 still run on PJSIP's own media threads, so a busy UI doesn't break audio.
+
+Security: requests from anywhere but the PBX are refused (see
+app/sip/trust.py), REFERs sent to us are declined (they would make us dial
+a number someone else chose), and every number, server and display name is
+checked before it goes into a SIP URI.
 """
+
+import dataclasses
 
 import logging
 from pathlib import Path
@@ -22,9 +29,10 @@ from app.sip.certs import system_ca_file
 from app.sip.codecs import codec_priorities
 from app.sip.calls import CallState, MediaState, parse_remote, redact_secrets, refer_target
 from app.sip.errors import SipError  # noqa: F401  (re-exported for callers)
-from app.sip.intercom import classify_auto_answer
+from app.sip.intercom import AutoKind, classify_auto_answer
 from app.sip.mwi import parse_message_summary, sip_body
 from app.sip.registration import RegState, reg_state_from_response
+from app.sip.trust import PbxTrust, check_dial_string, is_display_name, is_host, uri_host
 
 log = logging.getLogger(__name__)
 pjsip_log = logging.getLogger("pjsip")
@@ -103,7 +111,9 @@ TONES = {
     "ringback": (((440, 480, 2000, 4000),), True),
 }
 
-KEY_TONE_MS = 120   # keypad beep length, like a desk phone
+KEY_TONE_MS = 120
+SIP_FORBIDDEN = 403
+SIP_DECLINE = 603   # keypad beep length, like a desk phone
 
 # PJMEDIA_AUD_DEFAULT_*_DEV, which the Python bindings don't export.
 DEFAULT_CAPTURE_DEV = -1
@@ -121,15 +131,30 @@ class _Account(pj.Account):
     def onRegState(self, prm):
         log.info("REGISTER result: %s %s (expires %ss)",
                  prm.code, prm.reason, prm.expiration)
+        if 200 <= prm.code < 300:
+            try:
+                self._engine._trust.learn(prm.rdata.srcAddress)
+            except (AttributeError, pj.Error):
+                pass
         state = reg_state_from_response(prm.code, prm.expiration)
         self._on_reg_state(state, f"{prm.code} {prm.reason}")
 
     def onIncomingCall(self, prm):
         # The raw INVITE tells us whether the PBX wants an auto-answer.
-        self._engine._incoming_call(_Call(self._engine, self, prm.callId), prm.rdata.wholeMsg)
+        self._engine._incoming_call(_Call(self._engine, self, prm.callId), prm.rdata.wholeMsg,
+                                    prm.rdata.srcAddress)
+
+    def onIncomingSubscribe(self, prm):
+        # Someone wants to watch our presence. PJSIP says yes to anyone by
+        # default, which tells strangers when we're on the phone.
+        if not self._engine._from_pbx(prm.rdata.srcAddress, "SUBSCRIBE"):
+            prm.code = SIP_FORBIDDEN
+            prm.reason = "Forbidden"
 
     def onMwiInfo(self, prm):
         # A message-summary NOTIFY (subscribed, or sent unasked by the PBX).
+        if not self._engine._from_pbx(prm.rdata.srcAddress, "voicemail NOTIFY"):
+            return
         mailbox = parse_message_summary(sip_body(prm.rdata.wholeMsg or ""))
         if mailbox is not None:
             log.info("Voicemail: %s new, %s old", mailbox.new, mailbox.old)
@@ -149,6 +174,19 @@ class _Call(pj.Call):
 
     def onCallTransferStatus(self, prm):
         self._engine._transfer_status(self, prm)
+
+    def onCallTransferRequest(self, prm):
+        # A REFER sent *to* us asks this phone to dial prm.dstUri. PJSIP
+        # would do it without asking; transfers here are always made by the
+        # PBX on our behalf, so a REFER arriving is never something we want.
+        log.warning("Call %s: declined a REFER asking us to call %s", self.getId(), prm.dstUri)
+        prm.statusCode = SIP_DECLINE
+
+    def onCallReplaceRequest(self, prm):
+        # An INVITE with Replaces takes over this call; only the PBX may.
+        if not self._engine._from_pbx(prm.rdata.srcAddress, "INVITE with Replaces"):
+            prm.statusCode = SIP_FORBIDDEN
+            prm.reason = "Forbidden"
 
 
 class _Buddy(pj.Buddy):
@@ -211,6 +249,26 @@ class SipEngine:
         self.on_mwi = lambda mailbox: None
         self._buddies = {}        # number -> [_Buddy]: lamp, and presence if wanted
         self._transports = {}     # (transport, TLS settings) -> PJSIP transport id
+        self._trust = PbxTrust()  # addresses allowed to send us requests
+        self._pbx_only = True     # refuse requests from anyone but the PBX
+        self._extra_hosts = []    # [phone] trusted_hosts
+
+    def set_security(self, pbx_only: bool, extra_hosts: list[str]):
+        """pbx_only: refuse calls and subscriptions from any address but the
+        PBX's. Auto-answer always needs the PBX, whatever this says."""
+        self._pbx_only = pbx_only
+        self._extra_hosts = list(extra_hosts)
+        if self._account_config is not None:
+            self._trust.set_hosts([self._account_config.server, *self._extra_hosts])
+
+    def _from_pbx(self, src_address: str, what: str) -> bool:
+        """True if a request from src_address may be accepted."""
+        if self._trust.is_trusted(src_address):
+            return True
+        if self._pbx_only:
+            log.warning("Refused %s from %s: not the PBX", what, src_address)
+            return False
+        return True
 
     def start(self, account: AccountConfig):
         """Initialise PJSIP and open the account's SIP transport (udp/tcp/tls)."""
@@ -259,10 +317,18 @@ class SipEngine:
         on_reg_state(state: RegState, detail: str) is called from poll()
         whenever the registration result changes.
         """
+        if not is_host(account.server) or not is_display_name(account.display_name):
+            raise SipError("the server or display name contains characters SIP can't carry")
+        try:
+            check_dial_string(account.extension)
+        except ValueError as e:
+            raise SipError(str(e)) from None
+        host = uri_host(account.server)
+        self._trust.set_hosts([account.server, *self._extra_hosts])
         uri_params = "" if account.transport == "udp" else f";transport={account.transport}"
         acfg = pj.AccountConfig()
-        acfg.idUri = f'"{account.display_name}" <sip:{account.extension}@{account.server}>'
-        acfg.regConfig.registrarUri = f"sip:{account.server}:{account.sip_port}{uri_params}"
+        acfg.idUri = f'"{account.display_name}" <sip:{account.extension}@{host}>'
+        acfg.regConfig.registrarUri = f"sip:{host}:{account.sip_port}{uri_params}"
         # SDES only: the keys go in the SDP, protected by TLS. That's what
         # FusionPBX desk phones use; DTLS-SRTP is for WebRTC.
         acfg.mediaConfig.srtpUse = _SRTP_USE[account.srtp_mode]
@@ -273,7 +339,7 @@ class SipEngine:
             # requests addressed to a bare sip:101@pbx URI (the presence
             # PUBLISH) look for a UDP transport we don't have, and fail.
             acfg.sipConfig.proxies.append(
-                f"sip:{account.server}:{account.sip_port};transport={account.transport};lr")
+                f"sip:{host}:{account.sip_port};transport={account.transport};lr")
         # Publish my presence status (PUBLISH) once registered.
         acfg.presConfig.publishEnabled = True
         # Subscribe to our mailbox's message-summary: voicemail waiting lamp.
@@ -335,7 +401,11 @@ class SipEngine:
 
     def _subscribe(self, number: str, presence: bool):
         cfg = pj.BuddyConfig()
-        cfg.uri = self._dial_uri(number)
+        try:
+            cfg.uri = self._dial_uri(number)
+        except SipError as e:
+            log.warning("Not watching %r: %s", number, e)
+            return None
         cfg.subscribe = presence
         cfg.subscribe_dlg_event = not presence
         buddy = _Buddy(self, number, presence)
@@ -408,14 +478,19 @@ class SipEngine:
         account = self._account_config
         uri_params = "" if account.transport == "udp" else f";transport={account.transport}"
         port = "" if account.sip_port == DEFAULT_PORTS[account.transport] else f":{account.sip_port}"
-        return f"sip:{number}@{account.server}{port}{uri_params}"
+        try:
+            check_dial_string(number)
+        except ValueError as e:
+            raise SipError(str(e)) from None
+        return f"sip:{number}@{uri_host(account.server)}{port}{uri_params}"
 
     def make_call(self, number: str) -> int:
         """Dial a number or extension on the PBX. Returns the call id."""
+        uri = self._dial_uri(number)   # raises SipError for a bad number
         self._use_call_devices()
         call = _Call(self, self._account)
         try:
-            call.makeCall(self._dial_uri(number), pj.CallOpParam(True))
+            call.makeCall(uri, pj.CallOpParam(True))
         except pj.Error as e:
             raise SipError(e.info()) from None
         # A call that failed instantly has already reported ENDED; don't track it.
@@ -528,7 +603,12 @@ class SipEngine:
         if call is None:
             return
         try:
-            call.xfer(refer_target(number, self._account_config.server), pj.CallOpParam(True))
+            check_dial_string(number)
+        except ValueError as e:
+            raise SipError(str(e)) from None
+        try:
+            call.xfer(refer_target(number, uri_host(self._account_config.server)),
+                      pj.CallOpParam(True))
         except pj.Error as e:
             raise SipError(e.info()) from None
         log.info("Call %s: REFER to %s sent", call_id, number)
@@ -732,12 +812,26 @@ class SipEngine:
         except pj.Error as e:
             log.warning("Answer %s on call %s failed: %s", status_code, call_id, e.info())
 
-    def _incoming_call(self, call, invite: str):
+    def _incoming_call(self, call, invite: str, src_address: str = ""):
         ci = call.getInfo()
         self._calls[ci.id] = call
+        from_pbx = self._trust.is_trusted(src_address)
+        if not from_pbx and self._pbx_only:
+            log.warning("Refused a call from %s (%s): not the PBX", src_address, ci.remoteUri)
+            self.hangup(ci.id, SIP_FORBIDDEN)
+            return
         auto = classify_auto_answer(invite)
+        if auto is not None and not from_pbx:
+            # Anyone can write an auto-answer header; only the PBX is obeyed.
+            log.warning("Ignored an auto-answer request from %s: not the PBX", src_address)
+            auto = None
+        if auto is not None:
+            secure = self._account_config is not None and self._account_config.transport == "tls"
+            auto = dataclasses.replace(auto, secure=secure)
         log.info("Incoming call %s from %s%s", ci.id, ci.remoteUri,
-                 f" ({auto.kind.value}, auto-answer after {auto.delay_s}s)" if auto else "")
+                 f" ({auto.kind.value}, auto-answer after {auto.delay_s}s"
+                 f"{'' if auto.secure or auto.kind is AutoKind.PAGE else ', mic muted: not TLS'})"
+                 if auto else "")
         self.on_incoming_call(ci.id, parse_remote(ci.remoteUri), auto)
 
     def _call_state_changed(self, call):

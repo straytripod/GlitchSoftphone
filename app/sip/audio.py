@@ -16,12 +16,11 @@ import logging
 import os
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from app import APP_ID
 from app.config import AudioConfig
+from app.paths import runtime_dir
 
 log = logging.getLogger(__name__)
 
@@ -30,10 +29,8 @@ MIC_DEV = "glitch_mic"
 RINGER_DEV = "glitch_ringer"
 
 SYSTEM_ALSA_CONFIG = Path("/usr/share/alsa/alsa.conf")
-# Per-login tmpfs; the file is rewritten at every start, so it needn't persist.
-ALSA_CONFIG_FILE = (
-    Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / APP_ID / "alsa.conf"
-)
+ALSA_CONFIG_NAME = "alsa.conf"   # in runtime_dir(): rewritten at every start
+_UNSAFE_IN_ALSA = set('"\\\n\r{}')
 
 
 @dataclass(frozen=True)
@@ -75,7 +72,10 @@ def list_devices() -> list[AudioDevice]:
 
 def _pcm(name: str, description: str, node_key: str, node: str) -> str:
     # Without a node the PipeWire plugin follows the desktop's default device.
-    # config.py has already rejected names containing quotes or backslashes.
+    # config.py rejects such names too; checked again here because the
+    # names can also come from PipeWire, and ALSA config can load plugins.
+    if set(node) & _UNSAFE_IN_ALSA:
+        raise ValueError(f"unsafe audio device name: {node!r}")
     lines = [f"pcm.{name} {{", "    type pipewire"]
     if node:
         lines.append(f'    {node_key} "{node}"')
@@ -92,7 +92,7 @@ def alsa_config_text(audio: AudioConfig) -> str:
     ]) + "\n"
 
 
-def install_alsa_config(audio: AudioConfig, path: Path = ALSA_CONFIG_FILE) -> bool:
+def install_alsa_config(audio: AudioConfig, path: Path | None = None) -> bool:
     """Write our devices to `path` and make ALSA (in this process) load it.
 
     Must run before PJSIP starts. ALSA re-reads the file when it changes, so
@@ -104,12 +104,21 @@ def install_alsa_config(audio: AudioConfig, path: Path = ALSA_CONFIG_FILE) -> bo
     if not current and not SYSTEM_ALSA_CONFIG.exists():
         log.warning("No %s; using default audio devices", SYSTEM_ALSA_CONFIG)
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Write-then-rename gives the file a new inode, which ALSA's
-    # "did the config change?" check reliably notices.
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(alsa_config_text(audio))
-    os.replace(tmp, path)
+    try:
+        text = alsa_config_text(audio)
+        if path is None:
+            path = runtime_dir() / ALSA_CONFIG_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Write-then-rename gives the file a new inode, which ALSA's
+        # "did the config change?" check reliably notices.
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except (OSError, ValueError) as e:
+        log.error("Can't write the audio device file (%s); using default audio devices", e)
+        return False
     base = current or str(SYSTEM_ALSA_CONFIG)
     if str(path) not in base.split(":"):
         os.environ["ALSA_CONFIG_PATH"] = f"{base}:{path}"

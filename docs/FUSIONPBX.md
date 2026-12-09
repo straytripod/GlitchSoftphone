@@ -260,8 +260,39 @@ Desk phones benefit from this too.
 
 The app answers both by itself when it isn't already on a call. Pages play
 on the ringer speaker with the microphone off. Intercom calls use the
-headset with the microphone on. Users can turn auto-answer off in
-Settings.
+headset; the microphone opens by itself **only when the account uses TLS**.
+Over UDP or TCP an intercom is answered muted and the user presses
+**Unmute** to talk back. Users can turn auto-answer off in Settings.
+
+### Intercom privacy
+
+An intercom opens a microphone without anyone touching the phone, so the
+app guards it:
+
+- Auto-answer is obeyed only for calls that come from the PBX's own
+  address. A forged INVITE from anywhere else is refused (403), and with
+  `pbx_only = true` (the default) so is any other call or presence
+  subscription that doesn't come from the PBX.
+- The microphone opens by itself only over TLS, where the request can't be
+  forged or altered on the way. Otherwise the call is answered muted.
+- A tone always plays before the call connects, the window shows "your
+  microphone is ON", and a desktop notification with **Mute** and
+  **Hang up** buttons appears even when the app is hidden in the tray.
+- Auto-answered calls end after `intercom_max_minutes` (10 by default) and
+  are listed in History.
+
+What the app can't decide is **who** may intercom whom; that is the PBX's
+job. Keep the intercom code limited:
+
+- Leave the PIN on `page-extension` for anyone who doesn't need intercom,
+  or add a condition on `${caller_id_number}` so only listed extensions
+  (reception, managers) match it.
+- Don't let outside callers reach `*8` (it is in the internal context by
+  default; keep it there).
+- Tell staff that intercom exists and how it behaves. Recording or
+  listening to people without their knowledge is illegal in many places;
+  the notice above helps, but your workplace policy and local law decide
+  what is allowed.
 
 ### Paging
 
@@ -284,7 +315,9 @@ Tips:
 ### Two-way intercom
 
 Out of the box, FusionPBX's `*8` + extension is a one-way page that asks
-for a PIN. To make it a two-way intercom the app recognizes:
+for a PIN. To make it a two-way intercom the app recognizes (removing the
+PIN means anyone who can dial `*8` can intercom; see **Intercom privacy**
+above for limiting who that is):
 
 1. **Dialplan → Dialplan Manager → page-extension**.
 2. In the actions:

@@ -7,6 +7,14 @@ Several calls can exist at once: one you're talking on, others on hold, one
 ringing in. The rule is that at most one call is *live* (connected and not
 on hold): dialing, answering or resuming a call first puts the live call on
 hold, so two parties never hear each other by accident.
+
+Intercom privacy: an intercom opens our microphone without anyone touching
+the phone, so it is fenced in. The engine only passes on auto-answer
+requests from the PBX; the microphone opens by itself only when that request
+came over TLS (otherwise the call is answered muted); an alert tone always
+plays first; the UI is told (auto_answered) so it can show who is listening
+even when the window is hidden; and the call is hung up after
+[phone] intercom_max_minutes.
 """
 
 import logging
@@ -36,6 +44,7 @@ from app.sip.errors import SipError
 from app.sip.intercom import AutoAnswer, AutoKind
 from app.sip.mwi import Mailbox
 from app.sip.registration import RegState
+from app.sip.trust import is_dial_string
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +69,7 @@ class CallView:
     transferring: bool        # a transfer of this call is in progress
     auto_kind: AutoKind | None  # intercom/page being auto-answered, else None
     encrypted: bool = False   # call audio is SRTP
+    auto_secure: bool = False # the auto-answer request came from the PBX over TLS
 
     @property
     def on_hold(self) -> bool:
@@ -92,11 +102,13 @@ class _Call:
     dtmf_after_answer: str = ""       # keyed in once the PBX answers (agent PIN)
     answered: bool = False            # reached ACTIVE at some point
     answering: bool = False           # we sent 200 OK; PJSIP hasn't said ACTIVE yet
+    auto_secure: bool = False         # see CallView.auto_secure
 
     def view(self) -> CallView:
         return CallView(self.call_id, self.remote, self.incoming, self.state,
                         self.media, self.muted, self.transfer_text,
-                        bool(self.transfer_target), self.auto_kind, self.encrypted)
+                        bool(self.transfer_target), self.auto_kind, self.encrypted,
+                        self.auto_secure)
 
     @property
     def live(self) -> bool:
@@ -113,6 +125,9 @@ class PhoneService(QObject):
     calls_changed = Signal()
     # (CallView) a new incoming call is ringing
     incoming_call = Signal(object)
+    # (CallView) an intercom or page was just answered by itself: our speaker
+    # (and, for a secure intercom, our microphone) is now live
+    auto_answered = Signal(object)
     # (Remote, reason) a call ended; reason is "" for a normal hang-up
     call_ended = Signal(object, str)
     # (CallRecord) a finished call was added to the history
@@ -203,6 +218,7 @@ class PhoneService(QObject):
             self._engine.start(account)
             self._started = True
             self._poll_timer.start()
+            self._apply_security()
             self._engine.register(account, self._set_reg_state)
             self._publish_status()
             self._watch_blf()
@@ -248,6 +264,7 @@ class PhoneService(QObject):
         self.mailbox = Mailbox()
         if self._started:
             try:
+                self._apply_security()
                 self._engine.change_account(account, self._set_reg_state)
                 self._publish_status()
                 self._watch_blf()
@@ -262,6 +279,10 @@ class PhoneService(QObject):
                        self.contacts_changed):
             signal.emit()
         save_settings(self._config)
+
+    def _apply_security(self):
+        phone = self._config.phone
+        self._engine.set_security(phone.pbx_only, phone.trusted_hosts)
 
     def stop(self):
         self._poll_timer.stop()
@@ -328,7 +349,10 @@ class PhoneService(QObject):
     def set_paging(self, intercom_prefix: str, groups: list[PageGroup]):
         """Settings > Paging and intercom…. Raises OSError if saving fails
         (the settings still apply)."""
-        self._config.phone.intercom_prefix = intercom_prefix.strip()
+        intercom_prefix = intercom_prefix.strip()
+        if intercom_prefix and not is_dial_string(intercom_prefix):
+            raise ValueError("The intercom code may only contain digits, letters and * # + _ . -")
+        self._config.phone.intercom_prefix = intercom_prefix
         self._config.page_groups = list(groups)
         save_settings(self._config)
 
@@ -961,6 +985,7 @@ class PhoneService(QObject):
 
     def _start_auto_answer(self, call: _Call, auto: AutoAnswer):
         call.auto_kind = auto.kind
+        call.auto_secure = auto.secure
         call.tracker.note = "Intercom" if auto.kind is AutoKind.INTERCOM else "Page"
         page = auto.kind is AutoKind.PAGE
         log.info("Auto-answering %s from %s", auto.kind.value, call.remote)
@@ -984,7 +1009,27 @@ class PhoneService(QObject):
             self._engine.set_mute(call_id, True)
             self._engine.answer(call_id, on_ringer=True)
         else:
+            if not call.auto_secure:
+                # Not provably from the PBX over TLS: talk-back is the user's
+                # choice (Unmute), never automatic.
+                call.muted = True
+                self._engine.set_mute(call_id, True)
+                call.tracker.note = "Intercom (answered muted)"
             self._engine.answer(call_id)
+        log.info("Auto-answered %s from %s; microphone %s", call.auto_kind.value,
+                 call.remote, "muted" if call.muted else "ON")
+        minutes = self._config.phone.intercom_max_minutes
+        if minutes:
+            QTimer.singleShot(minutes * 60_000, lambda: self._end_long_auto_call(call_id))
+        self.calls_changed.emit()
+        self.auto_answered.emit(call.view())
+
+    def _end_long_auto_call(self, call_id: int):
+        call = self._calls.get(call_id)
+        if call is not None and call.auto_kind is not None:
+            log.info("Hanging up %s from %s: longer than %s minutes", call.auto_kind.value,
+                     call.remote, self._config.phone.intercom_max_minutes)
+            self._engine.hangup(call_id)
 
     def _on_call_state(self, call_id: int, state: CallState, remote: Remote, reason: str):
         call = self._calls.get(call_id)

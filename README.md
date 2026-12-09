@@ -116,6 +116,15 @@ Set `sip_trace = true` under `[logging]` in the config file to include
 full SIP messages. Passwords, PINs and encryption keys are never written to
 the log.
 
+## Security and intercom privacy
+
+The phone accepts calls only from your PBX, and only the PBX can make it
+answer by itself. An intercom opens the microphone by itself only over TLS;
+otherwise it's answered muted. You always hear a tone and see a "microphone
+ON" notice. Use TLS in Settings → Account… for encrypted calls. See
+[SECURITY-AUDIT.md](SECURITY-AUDIT.md) and "Intercom privacy" in
+[docs/FUSIONPBX.md](docs/FUSIONPBX.md).
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

@@ -13,7 +13,6 @@ checked before it goes into a SIP URI.
 """
 
 import dataclasses
-
 import logging
 from pathlib import Path
 
@@ -111,9 +110,12 @@ TONES = {
     "ringback": (((440, 480, 2000, 4000),), True),
 }
 
-KEY_TONE_MS = 120
+KEY_TONE_MS = 120   # keypad beep length, like a desk phone
 SIP_FORBIDDEN = 403
-SIP_DECLINE = 603   # keypad beep length, like a desk phone
+SIP_DECLINE = 603
+# Transports whose source address can be trusted for an intercom that
+# opens the microphone by itself (see _incoming_call).
+SECURE_SOURCE_TRANSPORTS = ("tcp", "tls")
 
 # PJMEDIA_AUD_DEFAULT_*_DEV, which the Python bindings don't export.
 DEFAULT_CAPTURE_DEV = -1
@@ -384,6 +386,24 @@ class SipEngine:
             self._account.shutdown()   # sends the un-REGISTER
             self._account = None
         self.register(account, on_reg_state)   # finds or makes the transport
+        self._close_unused_transports(account)
+
+    def _close_unused_transports(self, account: AccountConfig):
+        """Close the transports the new account doesn't use. A transport
+        stays open for incoming requests whether an account uses it or not,
+        so after a switch from UDP to TLS the old UDP port would still take
+        calls, and an intercom arriving there must not count as TLS.
+        PJSIP closes gracefully: the old account's un-REGISTER still finishes."""
+        keep = self._transport_for(account)
+        for key, transport_id in list(self._transports.items()):
+            if transport_id == keep:
+                continue
+            try:
+                self._ep.transportClose(transport_id)
+            except pj.Error as e:
+                log.warning("Closing transport %s failed: %s", transport_id, e.info())
+            del self._transports[key]
+            log.info("Closed the %s transport (no longer used)", key[0].upper())
 
     # --- busy lamp field ------------------------------------------------------
 
@@ -826,11 +846,16 @@ class SipEngine:
             log.warning("Ignored an auto-answer request from %s: not the PBX", src_address)
             auto = None
         if auto is not None:
-            secure = self._account_config is not None and self._account_config.transport == "tls"
+            # Only the account's own transport is open (see
+            # _close_unused_transports), so this is how the INVITE arrived.
+            # TCP and TLS are connections: a source address can't be faked
+            # from off the path. UDP's can.
+            secure = (self._account_config is not None
+                      and self._account_config.transport in SECURE_SOURCE_TRANSPORTS)
             auto = dataclasses.replace(auto, secure=secure)
         log.info("Incoming call %s from %s%s", ci.id, ci.remoteUri,
                  f" ({auto.kind.value}, auto-answer after {auto.delay_s}s"
-                 f"{'' if auto.secure or auto.kind is AutoKind.PAGE else ', mic muted: not TLS'})"
+                 f"{'' if auto.secure or auto.kind is AutoKind.PAGE else ', mic muted: UDP'})"
                  if auto else "")
         self.on_incoming_call(ci.id, parse_remote(ci.remoteUri), auto)
 

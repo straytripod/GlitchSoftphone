@@ -1,8 +1,7 @@
 # Security audit: Glitch Softphone 0.1.4
 
 December 2026. Covers everything under `app/`, plus packaging and docs. The
-fixes are in this branch, with tests in `tests/test_security.py`. Run them
-with `QT_QPA_PLATFORM=offscreen python -m pytest tests`.
+fixes are in version 0.1.5.
 
 ## Summary
 
@@ -37,10 +36,12 @@ What the code does now:
   the PBX's address: what its host name resolves to, plus the address that
   answered our REGISTER (`app/sip/trust.py`). Anything else rings
   normally, or is refused when `pbx_only` is on.
-- **TLS for an open microphone.** Over UDP a source address can be forged,
-  so the microphone opens by itself only when the account uses TLS. Over
-  UDP or TCP an intercom is answered muted, and the user presses Unmute to
-  talk back.
+- **TCP or TLS for an open microphone.** Over UDP a source address can be
+  forged, so the microphone opens by itself only when the account uses TCP
+  or TLS (connections, whose sender can't be faked from off the path). Over
+  UDP an intercom is answered muted, and the user presses Unmute to talk
+  back. When the account changes, the old account's transport is closed,
+  so a UDP port left over from before can't pass for TLS.
 - **Notice that can't be suppressed.** The alert tone always plays first.
   The window says "your microphone is ON". A critical desktop notification
   with **Mute** and **Hang up** buttons appears even when the app is hidden
@@ -89,8 +90,8 @@ or a display name containing a quote could send a request somewhere else.
 ## Still open (recommended next)
 
 1. **Make TLS + SRTP the default for new accounts**, and offer to switch
-   existing UDP accounts. TLS is also what lets intercom open the microphone
-   by itself.
+   existing UDP accounts. TCP or TLS is also what lets intercom open the
+   microphone by itself.
 2. **Store the SIP password and agent PIN in the Secret Service keyring**
    (GNOME Keyring / KWallet, via the `keyring` package or QtKeychain), with
    `settings.toml` only as a fallback.
@@ -113,7 +114,7 @@ business and its lawyer to decide, not the softphone.
 What the software can do is make covert use hard and visible:
 
 - **Authentication.** Only the PBX can trigger auto-answer, and only over
-  TLS does the microphone open by itself.
+  TCP or TLS does the microphone open by itself.
 - **Authorisation (on the PBX).** Limit who can dial the intercom code.
 - **Notice.** A tone, a "microphone ON" banner, and a notification that
   can't be turned off.

@@ -19,7 +19,6 @@ import ipaddress
 import logging
 import re
 import socket
-import time
 
 log = logging.getLogger(__name__)
 
@@ -31,8 +30,6 @@ _DIAL_RE = re.compile(r"[0-9A-Za-z*#+_.\-]{1,64}")
 _HOSTNAME_RE = re.compile(
     r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.?")
 _DISPLAY_BAD = set('"\\<>\r\n\t\0')
-
-RESOLVE_RETRY_S = 60   # re-resolve the PBX at most this often when a check fails
 
 
 def is_dial_string(text: str) -> bool:
@@ -100,15 +97,20 @@ def resolve(host: str) -> set[str]:
 
 
 class PbxTrust:
-    """The set of addresses allowed to send us requests."""
+    """The set of addresses allowed to send us requests.
 
-    def __init__(self, resolver=resolve, clock=time.monotonic):
+    The host names are looked up when the account registers (PJSIP looks the
+    PBX up at that point too), never while checking a request: requests are
+    handled on the GUI thread, and a stranger's packets must not be able to
+    freeze it with slow DNS lookups. If the PBX's address changes, the
+    address that answers the next REGISTER is learned instead.
+    """
+
+    def __init__(self, resolver=resolve):
         self._resolve = resolver
-        self._clock = clock
         self._hosts: list[str] = []
         self._resolved: set[str] = set()
         self._learned: set[str] = set()   # where our REGISTER was answered from
-        self._resolved_at = None
 
     def set_hosts(self, hosts: list[str]):
         """The PBX host name plus any extra trusted hosts; resolves them now."""
@@ -131,15 +133,7 @@ class PbxTrust:
         ip = source_ip(src_address)
         if not ip:
             return False
-        if ip in self.addresses():
-            return True
-        # DNS may have changed since we looked; look again, but not on every
-        # packet a scanner sends.
-        if self._resolved_at is None or self._clock() - self._resolved_at >= RESOLVE_RETRY_S:
-            self._refresh()
-            return ip in self.addresses()
-        return False
+        return ip in self.addresses()
 
     def _refresh(self):
         self._resolved = set().union(*(self._resolve(h) for h in self._hosts)) if self._hosts else set()
-        self._resolved_at = self._clock()

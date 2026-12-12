@@ -20,7 +20,8 @@ See docs/FUSIONPBX.md for the dialplan change.
 These headers are only *requests*. Anyone who can reach the phone's SIP
 port can write them, so the engine honours them only for INVITEs from the
 PBX (app/sip/trust.py), and opens the microphone for an intercom only when
-the INVITE also came over TLS ("secure"). Otherwise an intercom is answered
+the INVITE also came over TCP or TLS ("secure": a connection, so the
+sender can't be faked). Over UDP an intercom is answered
 with the microphone muted, and the user unmutes to talk back.
 """
 
@@ -42,7 +43,7 @@ class AutoKind(Enum):
 class AutoAnswer:
     kind: AutoKind
     delay_s: int = 0        # the PBX's answer-after, in seconds (capped)
-    # From the PBX over TLS: the microphone may open. Set by the engine.
+    # From the PBX over TCP/TLS: the microphone may open. Set by the engine.
     secure: bool = False
 
 

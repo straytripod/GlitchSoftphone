@@ -11,7 +11,8 @@ hold, so two parties never hear each other by accident.
 Intercom privacy: an intercom opens our microphone without anyone touching
 the phone, so it is fenced in. The engine only passes on auto-answer
 requests from the PBX; the microphone opens by itself only when that request
-came over TLS (otherwise the call is answered muted); an alert tone always
+came over TCP or TLS, whose sender can't be faked (over UDP the call is
+answered muted); an alert tone always
 plays first; the UI is told (auto_answered) so it can show who is listening
 even when the window is hidden; and the call is hung up after
 [phone] intercom_max_minutes.
@@ -69,7 +70,7 @@ class CallView:
     transferring: bool        # a transfer of this call is in progress
     auto_kind: AutoKind | None  # intercom/page being auto-answered, else None
     encrypted: bool = False   # call audio is SRTP
-    auto_secure: bool = False # the auto-answer request came from the PBX over TLS
+    auto_secure: bool = False # the auto-answer request came from the PBX over TCP/TLS
 
     @property
     def on_hold(self) -> bool:
@@ -1010,7 +1011,7 @@ class PhoneService(QObject):
             self._engine.answer(call_id, on_ringer=True)
         else:
             if not call.auto_secure:
-                # Not provably from the PBX over TLS: talk-back is the user's
+                # Over UDP the sender may be faked: talk-back is the user's
                 # choice (Unmute), never automatic.
                 call.muted = True
                 self._engine.set_mute(call_id, True)

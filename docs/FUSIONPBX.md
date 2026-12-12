@@ -260,8 +260,8 @@ Desk phones benefit from this too.
 
 The app answers both by itself when it isn't already on a call. Pages play
 on the ringer speaker with the microphone off. Intercom calls use the
-headset; the microphone opens by itself **only when the account uses TLS**.
-Over UDP or TCP an intercom is answered muted and the user presses
+headset; the microphone opens by itself **only when the account uses TCP or
+TLS**. Over UDP an intercom is answered muted and the user presses
 **Unmute** to talk back. Users can turn auto-answer off in Settings.
 
 ### Intercom privacy
@@ -273,8 +273,9 @@ app guards it:
   address. A forged INVITE from anywhere else is refused (403), and with
   `pbx_only = true` (the default) so is any other call or presence
   subscription that doesn't come from the PBX.
-- The microphone opens by itself only over TLS, where the request can't be
-  forged or altered on the way. Otherwise the call is answered muted.
+- The microphone opens by itself only over TCP or TLS, where the sender's
+  address can't be faked. Over UDP the call is answered muted. TLS also
+  keeps the request from being read or altered on the way.
 - A tone always plays before the call connects, the window shows "your
   microphone is ON", and a desktop notification with **Mute** and
   **Hang up** buttons appears even when the app is hidden in the tray.

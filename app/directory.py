@@ -77,6 +77,10 @@ def parse_blf_keys(text: str) -> list[tuple[str, str]]:
 def parse_entries(text: str) -> list[tuple[str, list[str]]]:
     """Yealink directory XML -> [(name, [numbers])]. Entries without a name
     or number are skipped."""
+    # A directory never needs a DTD; refusing one rules out entity-expansion
+    # ("billion laughs") and external-entity tricks from a hostile server.
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        raise DirectoryError("not a directory: it declares a DTD")
     try:
         root = ElementTree.fromstring(text)
     except ElementTree.ParseError as e:

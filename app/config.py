@@ -21,6 +21,7 @@ from pathlib import Path
 from app.presence import DEFAULT_STATUS, STATUS_NAMES
 from app import ringtones, routing
 from app.paths import CONFIG_DIR
+from app.sip.trust import is_dial_string, is_display_name, is_host
 
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.toml"
 SETTINGS_FILE_NAME = "settings.toml"
@@ -96,6 +97,15 @@ class PhoneConfig:
     # Dialed in front of an extension by the Intercom button (FusionPBX's
     # page-extension dialplan entry; see docs/FUSIONPBX.md for two-way).
     intercom_prefix: str = "*8"
+    # Refuse calls, subscriptions and voicemail notices from any address but
+    # the PBX's. Auto-answer is only ever obeyed from the PBX, whatever this says.
+    pbx_only: bool = True
+    # Extra hosts or addresses allowed to send requests (e.g. a second PBX
+    # node or an SBC in front of it).
+    trusted_hosts: list[str] = field(default_factory=list)
+    # Hang up an auto-answered intercom or page after this many minutes
+    # (0 = never), so a forgotten intercom can't stay open all day.
+    intercom_max_minutes: int = 10
 
 
 @dataclass
@@ -228,6 +238,7 @@ def parse_config(data: dict) -> AppConfig:
         )
 
     _check_account(config.account)
+    _check_phone(config.phone)
     _check_audio(config.audio)
     _check_agent(config.agent)
     _check_presence(config.presence)
@@ -278,7 +289,34 @@ def _check_routing(config: RoutingConfig):
     config.rules = {s: r for s, r in config.rules.items() if r != routing.RING}
 
 
+def _check_phone(phone: PhoneConfig):
+    for name in ("pickup_prefix", "voicemail_code", "intercom_prefix"):
+        value = getattr(phone, name)
+        if value and not is_dial_string(value):
+            raise ConfigError(f"[phone] {name} may only contain digits, letters, * # + _ . -")
+    if (not isinstance(phone.trusted_hosts, list)
+            or not all(isinstance(h, str) and is_host(h) for h in phone.trusted_hosts)):
+        raise ConfigError('[phone] trusted_hosts must be a list of host names or addresses')
+    if not isinstance(phone.intercom_max_minutes, int) or not 0 <= phone.intercom_max_minutes <= 240:
+        raise ConfigError("[phone] intercom_max_minutes must be 0-240")
+
+
 def _check_account(account: AccountConfig):
+    # These all end up inside SIP messages; a quote, ">" or line break in
+    # one could rewrite the message (e.g. send the REGISTER elsewhere).
+    if account.server and not is_host(account.server):
+        raise ConfigError("[account] server must be a host name or IP address")
+    if account.extension and not is_dial_string(account.extension):
+        raise ConfigError("[account] extension may only contain digits, letters, * # + _ . -")
+    if account.auth_username and not is_dial_string(account.auth_username):
+        raise ConfigError("[account] auth_username may only contain digits, letters, * # + _ . -")
+    if not is_display_name(account.display_name):
+        raise ConfigError('[account] display_name may not contain quotes, < > \\ or line breaks '
+                          "(80 characters at most)")
+    if any(c in account.password for c in "\r\n\0"):
+        raise ConfigError("[account] password may not contain line breaks")
+    if not isinstance(account.port, int) or not 0 <= account.port <= 65535:
+        raise ConfigError("[account] port must be 0-65535")
     account.transport = account.transport.lower()
     if account.transport not in VALID_TRANSPORTS:
         raise ConfigError(f"[account] transport must be one of {', '.join(VALID_TRANSPORTS)}")
@@ -355,7 +393,10 @@ def parse_settings(data: dict, config: AppConfig):
         config.audio = _build_section(AudioConfig, current | data["audio"], "audio")
         _check_audio(config.audio)
     if "phone" in data:
-        config.phone = _build_section(PhoneConfig, data["phone"], "phone")
+        # Keep config.toml's values for keys the dialogs don't write.
+        current = {f.name: getattr(config.phone, f.name) for f in fields(PhoneConfig)}
+        config.phone = _build_section(PhoneConfig, current | data["phone"], "phone")
+        _check_phone(config.phone)
     if "blf" in data:
         config.blf = _build_blf(data["blf"])
     if "page_group" in data:
@@ -447,6 +488,9 @@ def save_settings(config: AppConfig):
         f"auto_answer = {'true' if config.phone.auto_answer else 'false'}\n"
         f"voicemail_code = {_toml_string(config.phone.voicemail_code)}\n"
         f"intercom_prefix = {_toml_string(config.phone.intercom_prefix)}\n"
+        f"pbx_only = {'true' if config.phone.pbx_only else 'false'}\n"
+        f"trusted_hosts = [{', '.join(_toml_string(h) for h in config.phone.trusted_hosts)}]\n"
+        f"intercom_max_minutes = {int(config.phone.intercom_max_minutes)}\n"
         "\n[ui]\n"
         f"close_to_tray = {'true' if config.ui.close_to_tray else 'false'}\n"
         f"notifications = {'true' if config.ui.notifications else 'false'}\n"
@@ -484,7 +528,8 @@ def save_settings(config: AppConfig):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     # Create it owner-only from the start, so the PIN is never briefly readable.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # O_NOFOLLOW: a planted symlink can't redirect the write.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
     os.chmod(tmp, 0o600)   # in case an old .tmp existed with wider permissions

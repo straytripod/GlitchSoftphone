@@ -199,3 +199,11 @@ QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {p.border}; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 """
+
+
+def plain_tooltip(text: str) -> str:
+    """A tooltip that shows `text` exactly. Qt renders a tooltip as HTML when
+    it looks like HTML, and these texts (caller names, SIP reasons, labels
+    from the PBX) come from the network."""
+    import html
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>" if text else ""

@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from app.config import BlfEntry
-from app.ui.theme import LAMP_AMBER, LAMP_GREEN, LAMP_GREY, LAMP_RED
+from app.ui.theme import LAMP_AMBER, LAMP_GREEN, LAMP_GREY, LAMP_RED, plain_tooltip
 from app.presence import Presence, presence_text
 from app.sip.blf import BlfState, BlfStatus
 
@@ -152,7 +152,7 @@ class BlfPanel(QWidget):
         button.setText(text)
         # The whole text again on hover, in case a long name is cut off.
         action = "Click to pick up" if status.state is BlfState.RINGING else f"Click to call {extension}"
-        button.setToolTip(f"{text}\n\n{action}")
+        button.setToolTip(plain_tooltip(f"{text}\n\n{action}"))
         self._paint(button, lamp_state(status, presence))
 
     def _update_all(self):

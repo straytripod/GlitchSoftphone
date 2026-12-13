@@ -6,6 +6,7 @@ transfers and call park, and handles call-center queues, paging and
 intercom.
 
 Runs on x86_64 and ARM64 (including Raspberry Pi 5).
+<img width="968" height="829" alt="image" src="https://github.com/user-attachments/assets/e5f380d6-88d8-49a0-8d40-082e2be65e71" />
 
 ## What it does
 
@@ -114,6 +115,15 @@ there.
 Set `sip_trace = true` under `[logging]` in the config file to include
 full SIP messages. Passwords, PINs and encryption keys are never written to
 the log.
+
+## Security and intercom privacy
+
+The phone accepts calls only from your PBX, and only the PBX can make it
+answer by itself. An intercom opens the microphone by itself only over TCP
+or TLS; over UDP it's answered muted. You always hear a tone and see a "microphone
+ON" notice. Use TLS in Settings → Account… for encrypted calls. See
+[SECURITY-AUDIT.md](SECURITY-AUDIT.md) and "Intercom privacy" in
+[docs/FUSIONPBX.md](docs/FUSIONPBX.md).
 
 ## License
 

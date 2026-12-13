@@ -1,8 +1,6 @@
 """The main application window."""
 
-import os
-import tempfile
-from pathlib import Path
+import html
 
 from PySide6.QtCore import QEvent, QSize, QStringListModel, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon
@@ -12,8 +10,9 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from app import APP_ID, APP_NAME
+from app import APP_NAME
 from app.config import AppConfig
+from app.paths import runtime_dir
 from app.history import Result
 from app.presence import STATUS_NAMES
 from app.services.phone_service import CallView, PhoneService
@@ -102,7 +101,10 @@ def _call_text(call: CallView) -> str:
     if call.auto_kind is AutoKind.PAGE:
         return f"Page from {remote} (listen only)"
     if call.auto_kind is AutoKind.INTERCOM:
-        return f"Intercom: {remote}"
+        # Always say whether they can hear us: the microphone opened by itself.
+        if call.muted:
+            return f"Intercom: {remote} · your microphone is muted (Unmute to talk)"
+        return f"Intercom: {remote} · your microphone is ON"
     text = f"Connected to {remote}"
     return f"{text} (muted)" if call.muted else text
 
@@ -117,16 +119,18 @@ TRUST_DETAILS = (
 def trust_question(server: str, fingerprint: str, changed: bool) -> str:
     """The "trust this phone system?" question, in plain words."""
     if changed:
+        server = html.escape(server)
         text = (f"<b>The security certificate of your phone system ({server}) has changed.</b>"
                 "<br><br>That's expected if your administrator recently updated the "
                 "phone system. If not, choose <b>Not now</b> and tell your administrator: "
                 "something may be pretending to be your phone system.")
     else:
+        server = html.escape(server)
         text = (f"{APP_NAME} loads your colleagues' names from your phone system ({server})."
                 "<br><br>The phone system uses its own security certificate, which this "
                 "computer can't check by itself. That's normal for many office phone "
                 "systems. If you're unsure, ask your administrator to confirm this code:")
-    return (f"{text}<br><br><tt>{fingerprint}</tt><br><br>"
+    return (f"{text}<br><br><tt>{html.escape(fingerprint)}</tt><br><br>"
             "Calls work either way; this only affects the names.")
 
 
@@ -155,6 +159,8 @@ class MainWindow(QMainWindow):
         self._consults = {}        # consult call id -> id of the caller waiting on hold
         self._unseen_missed = 0
         self._ringing_notes = {}   # notification id -> incoming call id
+        self._auto_notes = {}      # notification id -> auto-answered call id
+        self._reg_text = ""        # registration state, as last shown
         self._missed_notes = set() # notification ids for missed calls
         self._quitting = False
         self._tray_hint_shown = False
@@ -190,6 +196,8 @@ class MainWindow(QMainWindow):
         self._call_list.setMaximumHeight(110)
         self._call_status = styled(QLabel(""), "call")
         self._call_status.setWordWrap(True)
+        # Caller names come from the network: never let Qt read them as HTML.
+        self._call_status.setTextFormat(Qt.PlainText)
         self._answer_button = styled(QPushButton("Answer"), "success")
         self._hangup_button = styled(QPushButton("Hang up"), "danger")
         self._hold_button = QPushButton("Hold")
@@ -240,11 +248,14 @@ class MainWindow(QMainWindow):
         names.setSpacing(0)
         self._title = styled(QLabel(""), "heading")
         self._subtitle = styled(QLabel(""), "muted")
+        for label in (self._title, self._subtitle):
+            label.setTextFormat(Qt.PlainText)
         names.addWidget(self._title)
         names.addWidget(self._subtitle)
         # Where calls go for this status (Settings > Call routing…).
         self._routing = styled(QLabel(""), "muted")
         self._routing.setAlignment(Qt.AlignRight)
+        self._routing.setTextFormat(Qt.PlainText)
         # Voicemail lamp: red while new messages wait; click to listen (*97).
         self._voicemail = QPushButton("Voicemail")
         self._voicemail.setIconSize(QSize(LAMP_SIZE, LAMP_SIZE))
@@ -345,6 +356,7 @@ class MainWindow(QMainWindow):
         phone.registration_changed.connect(self._show_registration)
         phone.calls_changed.connect(self._refresh)
         phone.incoming_call.connect(self._show_incoming)
+        phone.auto_answered.connect(self._show_auto_answered)
         phone.call_ended.connect(self._show_ended)
         phone.call_logged.connect(self._count_missed)
         phone.web_cert_untrusted.connect(self._ask_trust)
@@ -514,6 +526,8 @@ class MainWindow(QMainWindow):
             return
         try:
             self._phone.set_paging(dialog.intercom_prefix(), dialog.groups())
+        except ValueError as e:
+            QMessageBox.warning(self, "Paging and intercom", str(e))
         except OSError as e:
             QMessageBox.warning(self, "Paging and intercom",
                                 f"The settings apply, but saving them failed:\n{e}")
@@ -659,10 +673,13 @@ class MainWindow(QMainWindow):
         """Tray icon and desktop notifications. Both stay off when Qt runs
         offscreen (unit tests, test scripts), so nothing pops up there."""
         real_desktop = QGuiApplication.platformName() != "offscreen"
-        icon_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / APP_ID
         self._notifier = None
         if real_desktop:
-            self._notifier = Notifier(APP_NAME, save_icon_png(icon_dir / "icon.png"), self)
+            try:
+                icon = save_icon_png(runtime_dir() / "icon.png")
+            except OSError:
+                icon = ""
+            self._notifier = Notifier(APP_NAME, icon, self)
             self._notifier.action_invoked.connect(self._notification_action)
         self._tray = None
         if real_desktop and QSystemTrayIcon.isSystemTrayAvailable():
@@ -716,6 +733,15 @@ class MainWindow(QMainWindow):
         return self._notifier.notify(summary, body, actions, urgency, timeout_ms)
 
     def _notification_action(self, notification_id: int, action: str):
+        auto_call = self._auto_notes.pop(notification_id, None)
+        if auto_call is not None:
+            if action == "hangup":
+                self._phone.hangup(auto_call)
+            elif action in ("mute", "unmute"):
+                self._phone.set_mute(auto_call, action == "mute")
+            else:
+                self._show_window()
+            return
         call_id = self._ringing_notes.pop(notification_id, None)
         if call_id is not None and action == "answer":
             self._select(call_id)
@@ -734,12 +760,30 @@ class MainWindow(QMainWindow):
 
     def _close_stale_notifications(self):
         """Take down "incoming call" notifications once the call stops ringing."""
-        ringing = {c.call_id for c in self._phone.calls() if c.state is CallState.RINGING_IN}
+        calls = self._phone.calls()
+        ringing = {c.call_id for c in calls if c.state is CallState.RINGING_IN}
         for notification_id, call_id in list(self._ringing_notes.items()):
             if call_id not in ringing:
                 del self._ringing_notes[notification_id]
                 if self._notifier is not None:
                     self._notifier.close(notification_id)
+        current = {c.call_id for c in calls}
+        for notification_id, call_id in list(self._auto_notes.items()):
+            if call_id not in current:
+                del self._auto_notes[notification_id]
+                if self._notifier is not None:
+                    self._notifier.close(notification_id)
+        self._show_tray_state(calls)
+
+    def _show_tray_state(self, calls):
+        """The tray tooltip says when an intercom has the microphone open."""
+        if self._tray is None:
+            return
+        hot = [c for c in calls if c.auto_kind is AutoKind.INTERCOM and c.live and not c.muted]
+        if hot:
+            self._tray.setToolTip(f"{APP_NAME}: intercom with {hot[0].remote}, microphone ON")
+        else:
+            self._tray.setToolTip(f"{APP_NAME}: {self._reg_text}")
 
     def _show_window(self):
         self.show()
@@ -776,10 +820,17 @@ class MainWindow(QMainWindow):
 
     def _show_registration(self, state: RegState, detail: str):
         text = state.value
-        if state is RegState.REGISTERED and self._phone.account_config.transport == "tls":
-            text += " (TLS)"
+        if state is RegState.REGISTERED:
+            account = self._phone.account_config
+            if account.transport != "tls":
+                text += " (not encrypted: use TLS in Settings → Account…)"
+            elif not account.tls_verify:
+                text += " (TLS, certificate not checked)"
+            else:
+                text += " (TLS)"
         if state is RegState.FAILED and detail:
             text += f": {detail}"
+        self._reg_text = text
         self._status.showMessage(text)
         if self._tray is not None:
             self._tray.setToolTip(f"{APP_NAME}: {text}")
@@ -798,6 +849,28 @@ class MainWindow(QMainWindow):
                 URGENCY_CRITICAL, 0)
             if notification_id is not None:
                 self._ringing_notes[notification_id] = call.call_id
+
+    def _show_auto_answered(self, call: CallView):
+        """An intercom or page answered by itself. Say so even when the
+        window is hidden, with buttons to end it or change the microphone:
+        nobody should be overheard without being able to tell."""
+        if call.auto_kind is AutoKind.PAGE:
+            summary, body = "Page", f"Listening to a page from {call.remote}"
+            actions = [("default", "Show"), ("hangup", "Hang up")]
+        elif call.muted:
+            summary = "Intercom (your microphone is muted)"
+            body = f"{call.remote} can talk to you. Unmute to answer."
+            actions = [("unmute", "Unmute"), ("hangup", "Hang up")]
+        else:
+            summary = "Intercom: your microphone is ON"
+            body = f"{call.remote} can hear you."
+            actions = [("mute", "Mute"), ("hangup", "Hang up")]
+        # Shown even with notifications turned off: this one is about privacy.
+        if self._notifier is None:
+            return
+        notification_id = self._notifier.notify(summary, body, actions, URGENCY_CRITICAL, 0)
+        if notification_id is not None:
+            self._auto_notes[notification_id] = call.call_id
 
     def _show_ended(self, remote, reason: str):
         self._last_ended = ended_text(remote, reason)

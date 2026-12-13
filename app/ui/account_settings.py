@@ -7,7 +7,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
 )
 
-from app.config import AccountConfig
+import dataclasses
+
+from app.config import AccountConfig, ConfigError, _check_account
 
 TRANSPORTS = (("UDP", "udp"), ("TCP", "tcp"), ("TLS (encrypted)", "tls"))
 SRTP_CHOICES = (("Required", "required"), ("Optional", "optional"), ("Off", "off"))
@@ -83,9 +85,13 @@ class AccountDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(advanced)
         layout.addWidget(hint)
+        self._problem = QLabel("")
+        self._problem.setWordWrap(True)
+        layout.addWidget(self._problem)
         layout.addWidget(self._buttons)
 
-        for field in (self._server, self._extension, self._ca_file):
+        for field in (self._server, self._extension, self._ca_file, self._display_name,
+                      self._auth_username, self._password):
             field.textChanged.connect(self._check)
         self._transport.currentIndexChanged.connect(self._check)
         self._check()
@@ -117,5 +123,14 @@ class AccountDialog(QDialog):
             widget.setEnabled(tls)
         ca_ok = not (tls and account.tls_ca_file) or Path(account.tls_ca_file).expanduser().is_file()
         self._ca_file.setToolTip("" if ca_ok else "File not found")
-        self._buttons.button(QDialogButtonBox.Save).setEnabled(
-            bool(account.server and account.extension) and ca_ok)
+        # The same checks as loading settings.toml, so a saved account can
+        # never stop the app from starting (or slip odd characters into SIP).
+        problem = ""
+        try:
+            _check_account(dataclasses.replace(account))
+        except ConfigError as e:
+            problem = str(e).replace("[account] ", "")
+        save = self._buttons.button(QDialogButtonBox.Save)
+        save.setEnabled(bool(account.server and account.extension) and ca_ok and not problem)
+        save.setToolTip(problem)
+        self._problem.setText(problem)

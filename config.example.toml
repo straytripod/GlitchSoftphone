@@ -39,6 +39,9 @@ pickup_prefix = "**"       # FusionPBX directed pickup: ** + extension
 auto_answer = true         # answer intercom/paging calls by themselves when idle
 voicemail_code = "*97"     # the Voicemail button calls this (FusionPBX: own mailbox)
 intercom_prefix = "*8"     # the Intercom button dials this + the extension
+pbx_only = true            # refuse calls/subscriptions from anyone but the PBX
+trusted_hosts = []         # extra PBX nodes or SBCs allowed to call us, e.g. ["192.0.2.11"]
+intercom_max_minutes = 10  # hang up an auto-answered intercom/page after this (0 = never)
 
 # Busy lamp field: extensions shown in the side panel. Easier to manage in
 # the app (Settings > BLF extensions...), which saves them to settings.toml.

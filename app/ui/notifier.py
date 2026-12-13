@@ -16,6 +16,7 @@ PySide6 on its own only sends signed integers. Two ways around that:
   sends clicks to everyone, so the short-lived gdbus process doesn't matter.
 """
 
+import html
 import logging
 import re
 import shutil
@@ -103,6 +104,9 @@ class Notifier(QObject):
         """Show a notification; returns its id (for close()), or None."""
         if not self.available:
             return None
+        # Notification servers read the body as markup, and caller names come
+        # from the network: escape it so a name can't add links or images.
+        body = html.escape(body, quote=False)
         if self._service is not None:
             notification_id = self._notify_qt(summary, body, list(actions), urgency, timeout_ms)
         else:

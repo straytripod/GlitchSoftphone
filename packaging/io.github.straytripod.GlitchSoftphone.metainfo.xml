@@ -67,6 +67,17 @@
     <display_length compare="ge">768</display_length>
   </requires>
   <releases>
+    <release version="0.1.5" date="2026-12-12">
+      <description>
+        <ul>
+          <li>Security: only the PBX can ring the phone or make it answer by itself</li>
+          <li>Intercom opens the microphone by itself only over TCP or TLS; over UDP it answers muted</li>
+          <li>A "microphone ON" notice with Mute and Hang up during intercom, and a time limit</li>
+          <li>Transfer requests from the network are refused; numbers and names are checked before use</li>
+          <li>Changing the account no longer leaves the old registration behind</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-11-11">
       <description>
         <ul>

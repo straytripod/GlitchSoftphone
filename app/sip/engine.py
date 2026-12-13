@@ -14,6 +14,7 @@ checked before it goes into a SIP URI.
 
 import dataclasses
 import logging
+import time
 from pathlib import Path
 
 import pjsua2 as pj
@@ -112,6 +113,8 @@ TONES = {
 
 KEY_TONE_MS = 120   # keypad beep length, like a desk phone
 SIP_FORBIDDEN = 403
+SIP_TEMPORARILY_UNAVAILABLE = 480
+RETIRE_TIMEOUT_S = 10   # longest wait for an old account's un-REGISTER
 SIP_DECLINE = 603
 # Transports whose source address can be trusted for an intercom that
 # opens the microphone by itself (see _incoming_call).
@@ -135,8 +138,16 @@ class _Account(pj.Account):
         super().__init__()
         self._engine = engine
         self._on_reg_state = on_reg_state
+        # Replaced by a new account, waiting for its un-REGISTER to finish
+        # (see SipEngine._retire). Reports nothing to the UI any more.
+        self.retiring = False
+        self.unregistered = False
 
     def onRegState(self, prm):
+        if self.retiring:
+            log.info("Old account's un-REGISTER: %s %s", prm.code, prm.reason)
+            self.unregistered = True   # done either way; poll() deletes it
+            return
         log.info("REGISTER result: %s %s (expires %ss)",
                  prm.code, prm.reason, prm.expiration)
         if 200 <= prm.code < 300:
@@ -148,6 +159,12 @@ class _Account(pj.Account):
         self._on_reg_state(state, f"{prm.code} {prm.reason}")
 
     def onIncomingCall(self, prm):
+        if self.retiring:
+            # The PBX still has the old registration for a moment: refuse,
+            # the new account gets its own copy of the call.
+            self._engine._refuse_call(_Call(self._engine, self, prm.callId),
+                                      SIP_TEMPORARILY_UNAVAILABLE, "old account")
+            return
         # The raw INVITE tells us whether the PBX wants an auto-answer.
         self._engine._incoming_call(_Call(self._engine, self, prm.callId), prm.rdata.wholeMsg,
                                     prm.rdata.srcAddress)
@@ -257,6 +274,8 @@ class SipEngine:
         self.on_mwi = lambda mailbox: None
         self._buddies = {}        # number -> [_Buddy]: lamp, and presence if wanted
         self._transports = {}     # (transport, TLS settings) -> PJSIP transport id
+        self._placeholder_tp = None  # transport slot 0, see _create_placeholder_transport
+        self._retiring = []       # [(_Account, deadline)]: replaced, still unregistering
         self._trust = PbxTrust()  # addresses allowed to send us requests
         self._pbx_only = True     # refuse requests from anyone but the PBX
         self._extra_hosts = []    # [phone] trusted_hosts
@@ -309,6 +328,7 @@ class SipEngine:
             self._ep.libCreate()
             self._created = True
             self._ep.libInit(ep_cfg)
+            self._create_placeholder_transport()
             self._transport_for(account)
             self._ep.libStart()
             self._set_codec_priorities()
@@ -382,30 +402,73 @@ class SipEngine:
             self._transports[key] = self._ep.transportCreate(_TRANSPORT_TYPES[account.transport], tcfg)
         return self._transports[key]
 
+    def _create_placeholder_transport(self):
+        """A UDP transport on 127.0.0.1 that no account uses, created first so
+        it holds transport slot 0 for the app's whole life.
+
+        PJSIP aborts the app (an assertion in pjsua_acc_add) if an account is
+        created while slot 0 is empty. Keeping this one there lets the real
+        transports be opened and closed in any order when the account
+        changes. It only listens on this computer, and requests from it are
+        refused by the PBX-only check like any other stranger's.
+        """
+        tcfg = pj.TransportConfig()
+        tcfg.port = 0
+        tcfg.boundAddress = "127.0.0.1"
+        self._placeholder_tp = self._ep.transportCreate(pj.PJSIP_TRANSPORT_UDP, tcfg)
+
     def change_account(self, account: AccountConfig, on_reg_state):
         """Swap to a different account (or new settings for this one) without
         restarting PJSIP: the old one unregisters and drops its lamps, the new
         one registers on a transport that matches it. Only between calls."""
         self.unwatch_all()
         if self._account is not None:
-            self._account.shutdown()   # sends the un-REGISTER
+            self._retire(self._account)
             self._account = None
-        # Before register(): its new transport then takes the freed slot 0.
-        self._close_unused_transports(account)
         self.register(account, on_reg_state)   # finds or makes the transport
 
-    def _close_unused_transports(self, account: AccountConfig):
-        """Close the transports the new account won't use. A transport stays
-        open for incoming requests whether an account uses it or not, so
-        after a switch from UDP to TLS the old UDP port would still take
-        calls, and an intercom arriving there must not count as TLS.
+    def _retire(self, account: "_Account"):
+        """Unregister a replaced account, but keep it until the PBX has
+        answered: the un-REGISTER is usually challenged (401), and only a
+        living account can answer that. Deleting it at once left the old
+        registration on the PBX, which then rang the phone twice per call
+        until it expired. poll() deletes it once done, or after
+        RETIRE_TIMEOUT_S, and then closes its transport if nothing else uses it.
+        """
+        account.retiring = True
+        try:
+            account.setRegistration(False)
+        except pj.Error as e:
+            log.info("Old account wasn't registered (%s); dropping it", e.info())
+            account.unregistered = True
+        self._retiring.append((account, time.monotonic() + RETIRE_TIMEOUT_S))
 
-        Must run before the new account is created, never after: PJSIP
-        asserts (aborts the app) if an account is added while transport
-        slot 0 is empty, and a new transport takes the first free slot. So
-        the phone always has exactly one transport, in slot 0. PJSIP closes
-        gracefully: the old account's un-REGISTER still finishes."""
-        keep = _transport_key(account)
+    def _finish_retiring(self, force: bool = False):
+        """Delete old accounts whose un-REGISTER is done (or timed out), then
+        close the transports no account uses any more."""
+        if not self._retiring:
+            return
+        now = time.monotonic()
+        still = []
+        for account, deadline in self._retiring:
+            if force or account.unregistered or now >= deadline:
+                if not account.unregistered:
+                    log.warning("Old account's un-REGISTER got no answer; dropping it")
+                account.shutdown()
+            else:
+                still.append((account, deadline))
+        self._retiring = still
+        if not still and not force:
+            self._close_unused_transports()
+
+    def _close_unused_transports(self):
+        """Close the transports the current account doesn't use. A transport
+        stays open for incoming requests whether an account uses it or not,
+        so after a switch from UDP to TLS the old UDP port would still take
+        calls, and an intercom arriving there must not count as TLS. (A TCP
+        or TLS connection the PBX opened lingers until it's idle, but it can
+        only carry the PBX's own requests.)"""
+        keep = _transport_key(self._account_config) if self._account_config else None
         for key, transport_id in list(self._transports.items()):
             if key == keep:
                 continue
@@ -843,14 +906,22 @@ class SipEngine:
         except pj.Error as e:
             log.warning("Answer %s on call %s failed: %s", status_code, call_id, e.info())
 
-    def _incoming_call(self, call, invite: str, src_address: str = ""):
+    def _refuse_call(self, call, status_code: int, why: str):
+        """Reject an incoming call before the service ever hears of it. The
+        Call object is kept like any other (deleting it inside PJSIP's
+        callback can crash); its ENDED state is ignored by the service."""
         ci = call.getInfo()
         self._calls[ci.id] = call
+        log.warning("Refused a call from %s with %s: %s", ci.remoteUri, status_code, why)
+        self.hangup(ci.id, status_code)
+
+    def _incoming_call(self, call, invite: str, src_address: str = ""):
         from_pbx = self._trust.is_trusted(src_address)
         if not from_pbx and self._pbx_only:
-            log.warning("Refused a call from %s (%s): not the PBX", src_address, ci.remoteUri)
-            self.hangup(ci.id, SIP_FORBIDDEN)
+            self._refuse_call(call, SIP_FORBIDDEN, f"{src_address} is not the PBX")
             return
+        ci = call.getInfo()
+        self._calls[ci.id] = call
         auto = classify_auto_answer(invite)
         if auto is not None and not from_pbx:
             # Anyone can write an auto-answer header; only the PBX is obeyed.
@@ -861,8 +932,11 @@ class SipEngine:
             # _close_unused_transports), so this is how the INVITE arrived.
             # TCP and TLS are connections: a source address can't be faked
             # from off the path. UDP's can.
+            # While an old account is still unregistering, its transport is
+            # still open too, so we can't tell which one this came in on.
             secure = (self._account_config is not None
-                      and self._account_config.transport in SECURE_SOURCE_TRANSPORTS)
+                      and self._account_config.transport in SECURE_SOURCE_TRANSPORTS
+                      and not self._retiring)
             auto = dataclasses.replace(auto, secure=secure)
         log.info("Incoming call %s from %s%s", ci.id, ci.remoteUri,
                  f" ({auto.kind.value}, auto-answer after {auto.delay_s}s"
@@ -947,6 +1021,7 @@ class SipEngine:
         self._ended_calls.clear()
         self._ep.libHandleEvents(0)
         self._stop_key_tone()
+        self._finish_retiring()
 
     def shutdown(self):
         """Hang up, unregister and tear down PJSIP. Safe to call if never started."""
@@ -961,6 +1036,7 @@ class SipEngine:
         self._calls.clear()
         self._ended_calls.clear()
         self._buddies.clear()  # same reason: their destructors call PJSIP
+        self._finish_retiring(force=True)
         if self._account is not None:
             self._account.shutdown()
             self._account = None

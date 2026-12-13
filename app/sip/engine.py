@@ -122,6 +122,12 @@ DEFAULT_CAPTURE_DEV = -1
 DEFAULT_PLAYBACK_DEV = -2
 
 
+def _transport_key(account: AccountConfig) -> tuple:
+    """Accounts with the same key can share a PJSIP transport."""
+    return (account.transport,
+            (account.tls_ca_file, account.tls_verify) if account.transport == "tls" else None)
+
+
 class _Account(pj.Account):
     """pjsua2 calls these methods on us; we hand them to the engine."""
 
@@ -367,8 +373,7 @@ class SipEngine:
     def _transport_for(self, account: AccountConfig) -> int:
         """The id of a transport matching the account's settings, created if
         needed. Raises pj.Error."""
-        key = (account.transport,
-               (account.tls_ca_file, account.tls_verify) if account.transport == "tls" else None)
+        key = _transport_key(account)
         if key not in self._transports:
             tcfg = pj.TransportConfig()
             tcfg.port = 0  # any free local port; the PBX learns it from REGISTER
@@ -385,18 +390,24 @@ class SipEngine:
         if self._account is not None:
             self._account.shutdown()   # sends the un-REGISTER
             self._account = None
-        self.register(account, on_reg_state)   # finds or makes the transport
+        # Before register(): its new transport then takes the freed slot 0.
         self._close_unused_transports(account)
+        self.register(account, on_reg_state)   # finds or makes the transport
 
     def _close_unused_transports(self, account: AccountConfig):
-        """Close the transports the new account doesn't use. A transport
-        stays open for incoming requests whether an account uses it or not,
-        so after a switch from UDP to TLS the old UDP port would still take
+        """Close the transports the new account won't use. A transport stays
+        open for incoming requests whether an account uses it or not, so
+        after a switch from UDP to TLS the old UDP port would still take
         calls, and an intercom arriving there must not count as TLS.
-        PJSIP closes gracefully: the old account's un-REGISTER still finishes."""
-        keep = self._transport_for(account)
+
+        Must run before the new account is created, never after: PJSIP
+        asserts (aborts the app) if an account is added while transport
+        slot 0 is empty, and a new transport takes the first free slot. So
+        the phone always has exactly one transport, in slot 0. PJSIP closes
+        gracefully: the old account's un-REGISTER still finishes."""
+        keep = _transport_key(account)
         for key, transport_id in list(self._transports.items()):
-            if transport_id == keep:
+            if key == keep:
                 continue
             try:
                 self._ep.transportClose(transport_id)

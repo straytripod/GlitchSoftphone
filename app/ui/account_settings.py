@@ -17,6 +17,12 @@ SRTP_CHOICES = (("Required", "required"), ("Optional", "optional"), ("Off", "off
 INTRO = ("The extension details from your PBX administrator (in FusionPBX: "
          "Accounts → Extensions → your extension).")
 SAVED_HINT = "Saved to settings.toml, readable only by you."
+UNENCRYPTED_HINT = {
+    "udp": "Not encrypted: anyone on the network can listen to calls, and requests "
+           "can be faked to look like they came from the PBX. Use TLS if your PBX offers it.",
+    "tcp": "Not encrypted: anyone on the network can listen to calls. "
+           "Use TLS if your PBX offers it.",
+}
 
 
 class AccountDialog(QDialog):
@@ -35,7 +41,13 @@ class AccountDialog(QDialog):
         self._transport = QComboBox()
         for label, value in TRANSPORTS:
             self._transport.addItem(label, value)
-        self._transport.setCurrentIndex(max(self._transport.findData(account.transport), 0))
+        # A new account starts on TLS (encrypted, and the only transport that
+        # closes the forged-request gaps); an existing one keeps its choice.
+        transport = account.transport if account.server else "tls"
+        self._transport.setCurrentIndex(max(self._transport.findData(transport), 0))
+        self._transport_hint = QLabel("")
+        self._transport_hint.setWordWrap(True)
+        self._transport_hint.setProperty("role", "muted")
 
         # Advanced: rarely needed, so grouped below.
         self._auth_username = QLineEdit(account.auth_username)
@@ -65,6 +77,7 @@ class AccountDialog(QDialog):
         form.addRow("Password:", self._password)
         form.addRow("Your name:", self._display_name)
         form.addRow("Connection:", self._transport)
+        form.addRow("", self._transport_hint)
         advanced = QGroupBox("Advanced")
         advanced_form = QFormLayout(advanced)
         advanced_form.addRow("Auth user name:", self._auth_username)
@@ -121,6 +134,9 @@ class AccountDialog(QDialog):
         tls = account.transport == "tls"
         for widget in self._tls_widgets:
             widget.setEnabled(tls)
+        hint = UNENCRYPTED_HINT.get(account.transport, "")
+        self._transport_hint.setText(hint)
+        self._transport_hint.setVisible(bool(hint))
         ca_ok = not (tls and account.tls_ca_file) or Path(account.tls_ca_file).expanduser().is_file()
         self._ca_file.setToolTip("" if ca_ok else "File not found")
         # The same checks as loading settings.toml, so a saved account can

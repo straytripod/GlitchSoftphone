@@ -4,7 +4,8 @@
 [account]
 # Your FusionPBX server: host name or IP address.
 server = "pbx.example.com"
-transport = "udp"          # udp, tcp, or tls (encrypted; see docs/FUSIONPBX.md)
+transport = "tls"          # tls (encrypted, recommended), tcp, or udp; see docs/FUSIONPBX.md
+                           # udp/tcp aren't encrypted, and over udp requests can be forged
 # port = 5060              # default: 5060, or 5061 for tls
 extension = "1001"
 auth_username = "1001"

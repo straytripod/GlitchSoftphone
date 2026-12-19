@@ -70,7 +70,12 @@ the next release and install it the same way.
 1. The **Account** window opens. Enter:
    - **Server**: your PBX's name or address
    - **Extension** and **Password**
-   - **Connection**: leave it on UDP unless your administrator says TLS
+   - **Connection**: TLS (encrypted) is selected. Choose UDP or TCP only if
+     your PBX doesn't offer TLS: they aren't encrypted, and over UDP
+     requests can be faked to look like they came from the PBX. TLS needs
+     the PBX set up for it ("Encrypted calls" in
+     [docs/FUSIONPBX.md](docs/FUSIONPBX.md)); if its certificate comes from
+     its own CA, choose that file under **Advanced → CA certificate**.
 2. Click **Save**. The header shows **Registered** when you're connected.
 3. Optional, under **Settings**:
    - **Audio and ringtone…**: choose your headset, and a separate speaker to
@@ -121,7 +126,9 @@ the log.
 The phone accepts calls only from your PBX, and only the PBX can make it
 answer by itself. An intercom opens the microphone by itself only over TCP
 or TLS; over UDP it's answered muted. You always hear a tone and see a "microphone
-ON" notice. Use TLS in Settings → Account… for encrypted calls. See
+ON" notice. Use TLS in Settings → Account… for encrypted calls: UDP can't
+prove a request really came from the PBX, so someone on your network could
+fake a page or a call that looks like one from the PBX. See
 [SECURITY-AUDIT.md](SECURITY-AUDIT.md) and "Intercom privacy" in
 [docs/FUSIONPBX.md](docs/FUSIONPBX.md).
 

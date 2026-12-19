@@ -89,9 +89,9 @@ or a display name containing a quote could send a request somewhere else.
 
 ## Still open (recommended next)
 
-1. **Make TLS + SRTP the default for new accounts**, and offer to switch
-   existing UDP accounts. TCP or TLS is also what lets intercom open the
-   microphone by itself.
+1. **Offer to switch existing UDP accounts to TLS.** New accounts start on
+   TLS + SRTP since 0.1.6 (see below). TCP or TLS is also what lets
+   intercom open the microphone by itself.
 2. **Store the SIP password and agent PIN in the Secret Service keyring**
    (GNOME Keyring / KWallet, via the `keyring` package or QtKeychain), with
    `settings.toml` only as a fallback.
@@ -102,6 +102,37 @@ or a display name containing a quote could send a request somewhere else.
    update the pin when a fix ships.
 5. Optional: bind the SIP transport only to the interface that reaches the
    PBX, rather than all interfaces.
+
+## Follow-up: forged requests over UDP (0.1.6)
+
+Questions from the community about the PJSIP DNS advisory
+(GHSA-pvmg-ph43-54r2) and forged requests led to a second look:
+
+- **PJSIP DNS advisory:** not used. The app never gives PJSIP a DNS server
+  list, so PJSIP's own resolver (where the bug is) stays off and the
+  operating system's lookup is used. That is the workaround the advisory
+  recommends. The packages will move to a fixed PJSIP once one is released.
+- **INVITE from another address:** refused with 403 (`pbx_only`).
+- **Forged caller ID:** shown as plain text, never trusted for anything.
+  Checking it is the carrier's job (STIR/SHAKEN).
+- **UDP INVITE faked to come from the PBX's address:** it could name any
+  media address, so a forged "page" would have been auto-played. Now
+  auto-answer also needs the SDP's audio addresses to be the PBX's;
+  otherwise the call rings normally.
+- **Presence SUBSCRIBE:** refused from everyone. FusionPBX learns the
+  phone's status from its PUBLISH, and a SUBSCRIBE forged over UDP could
+  have sent our status updates to someone else.
+- **Floods of INVITEs:** refused requests are logged in full for the first
+  5 each minute, then counted in one summary line. A call still ringing
+  after 3 minutes is ended, so forged calls can't hold the four call slots.
+- **New accounts start on TLS + SRTP**, and the Account window says what
+  UDP and TCP leave open. TLS closes all of the gaps above: a connection's
+  sender can't be faked from off the path.
+
+What UDP still allows: someone on the LAN who learns the phone's port can
+still make it ring with a fake caller, or answer-muted-intercom it from the
+PBX's address with the PBX's media address in the SDP (the audio then goes
+to the PBX, which drops it). Use TLS.
 
 ## Can intercom be used for eavesdropping?
 

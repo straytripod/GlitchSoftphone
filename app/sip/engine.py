@@ -29,7 +29,7 @@ from app.sip.certs import system_ca_file
 from app.sip.codecs import codec_priorities
 from app.sip.calls import CallState, MediaState, parse_remote, redact_secrets, refer_target
 from app.sip.errors import SipError  # noqa: F401  (re-exported for callers)
-from app.sip.intercom import AutoKind, classify_auto_answer
+from app.sip.intercom import AutoKind, classify_auto_answer, media_from
 from app.sip.mwi import parse_message_summary, sip_body
 from app.sip.registration import RegState, reg_state_from_response
 from app.sip.trust import PbxTrust, check_dial_string, is_display_name, is_host, uri_host
@@ -926,6 +926,12 @@ class SipEngine:
         if auto is not None and not from_pbx:
             # Anyone can write an auto-answer header; only the PBX is obeyed.
             log.warning("Ignored an auto-answer request from %s: not the PBX", src_address)
+            auto = None
+        if auto is not None and not media_from(invite, self._trust.addresses()):
+            # A genuine page/intercom's audio is relayed by the PBX. One naming
+            # another address is most likely a UDP INVITE faked to come from
+            # the PBX (see app/sip/intercom.py): let it ring like a normal call.
+            log.warning("Ignored an auto-answer request from %s: its audio isn't the PBX's", src_address)
             auto = None
         if auto is not None:
             # Only the account's own transport is open (see

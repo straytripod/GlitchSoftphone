@@ -273,6 +273,14 @@ app guards it:
   address. A forged INVITE from anywhere else is refused (403), and with
   `pbx_only = true` (the default) so is any other call or presence
   subscription that doesn't come from the PBX.
+- The call's audio must go to and come from the PBX's address too (the
+  `c=` lines in the INVITE's SDP). FusionPBX relays call audio through
+  itself, so genuine pages and intercoms pass. A UDP INVITE faked to look
+  like it came from the PBX, but sending audio from somewhere else, rings
+  like a normal call instead of being auto-answered. If your PBX's RTP
+  address differs from its SIP address (a separate media server, or
+  `ext-rtp-ip` set to another address), add the RTP address to
+  `[phone] trusted_hosts`, or pages and intercoms will just ring.
 - The microphone opens by itself only over TCP or TLS, where the sender's
   address can't be faked. Over UDP the call is answered muted. TLS also
   keeps the request from being read or altered on the way.

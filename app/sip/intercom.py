@@ -23,7 +23,16 @@ PBX (app/sip/trust.py), and opens the microphone for an intercom only when
 the INVITE also came over TCP or TLS ("secure": a connection, so the
 sender can't be faked). Over UDP an intercom is answered
 with the microphone muted, and the user unmutes to talk back.
+
+The INVITE's SDP is checked too: it says where our audio goes and where
+the caller's audio comes from. FusionPBX relays call audio through itself,
+so a genuine page or intercom names the PBX's own address. A UDP INVITE
+faked to look like it came from the PBX can name any address, which would
+make us auto-play the forger's audio as a "page" (or send our microphone
+to them). If any media address isn't the PBX's, the call rings normally.
 """
+
+import ipaddress
 
 import re
 from dataclasses import dataclass
@@ -56,6 +65,51 @@ def _headers(whole_msg: str) -> list[tuple[str, str]]:
         if sep:
             pairs.append((name.strip().lower(), value.strip()))
     return pairs
+
+
+def sdp_media_addresses(whole_msg: str) -> set[str] | None:
+    """Every address the INVITE's SDP sends audio/RTCP to.
+
+    The session-level c= line counts for every m= section without its own;
+    sections with port 0 (declined) are skipped. Returns None if there's no
+    SDP with a usable address, or an address isn't an IP (a host name)."""
+    from app.sip.mwi import sip_body
+    body = sip_body(whole_msg) if ("\r\n\r\n" in whole_msg or "\n\n" in whole_msg) else ""
+    lines = [line.strip() for line in body.splitlines()]
+    session_addr, media = None, []   # media: [port, own address or None, extra addresses]
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key == "m":
+            parts = value.split()
+            media.append([parts[1].split("/")[0] if len(parts) > 1 else "0", None, []])
+        elif key == "c":
+            parts = value.split()
+            addr = parts[2].split("/")[0] if len(parts) >= 3 else ""
+            if media:
+                media[-1][1] = addr
+            else:
+                session_addr = addr
+        elif key == "a" and value.lower().startswith("rtcp:") and media:
+            # a=rtcp:<port> IN IP4 <address>: RTCP may go elsewhere
+            parts = value.split()
+            if len(parts) >= 4:
+                media[-1][2].append(parts[3])
+    addresses = set()
+    for port, own, extra in media:
+        if port == "0":
+            continue
+        for addr in [own or session_addr, *extra]:
+            try:
+                addresses.add(str(ipaddress.ip_address(addr or "")))
+            except ValueError:
+                return None
+    return addresses or None
+
+
+def media_from(whole_msg: str, allowed: set[str]) -> bool:
+    """True if all of the INVITE's audio goes to and from `allowed` addresses."""
+    addresses = sdp_media_addresses(whole_msg)
+    return addresses is not None and addresses <= allowed
 
 
 def classify_auto_answer(whole_msg: str) -> AutoAnswer | None:

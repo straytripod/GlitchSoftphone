@@ -54,6 +54,12 @@ AGENT_PIN_DELAY_MS = 1000     # let the PBX start its "enter password" prompt
 AGENT_CALL_TIMEOUT_MS = 15000  # hang up a code call the PBX didn't end itself
 BUSY_HERE = 486
 MAX_CALLS = 4   # PJSIP's default limit on simultaneous calls
+# An incoming call still ringing after this is ended. The PBX gives up on a
+# real call long before (FusionPBX: 30 s, then voicemail), so this only
+# catches calls whose caller never sends CANCEL, e.g. forged UDP INVITEs
+# that would otherwise hold the call slots and make real calls get busy.
+MAX_RING_MS = 3 * 60 * 1000
+TEMPORARILY_UNAVAILABLE = 480
 DIRECTORY_REFRESH_MS = 60 * 60 * 1000   # names change rarely: re-read hourly
 
 
@@ -119,6 +125,7 @@ class _Call:
 class PhoneService(QObject):
     # Alert tone length before an intercom/page connects, in milliseconds.
     ALERT_MS = 500
+    MAX_RING_MS = MAX_RING_MS   # class attribute so tests can shorten it
 
     # (RegState, detail text such as "403 Forbidden")
     registration_changed = Signal(object, str)
@@ -975,6 +982,7 @@ class PhoneService(QObject):
                      CallTracker(Direction.INCOMING, remote))
         self._calls[call_id] = call
         self._engine.ring(call_id)
+        QTimer.singleShot(self.MAX_RING_MS, self, lambda: self._end_long_ring(call_id))
         # Intercom/page: answer by itself, but only when nothing else is going
         # on; during a call it arrives as an ordinary waiting call.
         if auto is not None and self.auto_answer and len(self._calls) == 1:
@@ -1024,6 +1032,13 @@ class PhoneService(QObject):
             QTimer.singleShot(minutes * 60_000, lambda: self._end_long_auto_call(call_id))
         self.calls_changed.emit()
         self.auto_answered.emit(call.view())
+
+    def _end_long_ring(self, call_id: int):
+        call = self._calls.get(call_id)
+        if call is not None and call.state is CallState.RINGING_IN and not call.answering:
+            log.warning("Ending call from %s: still ringing after %s s", call.remote,
+                        self.MAX_RING_MS // 1000)
+            self._engine.hangup(call_id, TEMPORARILY_UNAVAILABLE)
 
     def _end_long_auto_call(self, call_id: int):
         call = self._calls.get(call_id)

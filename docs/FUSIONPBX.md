@@ -271,8 +271,14 @@ app guards it:
 
 - Auto-answer is obeyed only for calls that come from the PBX's own
   address. A forged INVITE from anywhere else is refused (403), and with
-  `pbx_only = true` (the default) so is any other call or presence
-  subscription that doesn't come from the PBX.
+  `pbx_only = true` (the default) so is any other call that doesn't come
+  from the PBX. Presence subscriptions sent to the phone are refused from
+  everyone, the PBX included: FusionPBX learns the phone's status from its
+  PUBLISH and never needs to subscribe to it.
+- An incoming call still ringing after 3 minutes is ended (FusionPBX gives
+  up on real calls long before), so forged calls can't hold the phone's
+  call slots. Refused requests are logged in full for the first few each
+  minute, then counted, so a flood can't fill the log.
 - The call's audio must go to and come from the PBX's address too (the
   `c=` lines in the INVITE's SDP). FusionPBX relays call audio through
   itself, so genuine pages and intercoms pass. A UDP INVITE faked to look

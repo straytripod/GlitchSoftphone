@@ -19,6 +19,7 @@ import ipaddress
 import logging
 import re
 import socket
+import time
 
 log = logging.getLogger(__name__)
 
@@ -137,3 +138,43 @@ class PbxTrust:
 
     def _refresh(self):
         self._resolved = set().union(*(self._resolve(h) for h in self._hosts)) if self._hosts else set()
+
+
+class RefusalLog:
+    """Logs refused requests without letting a flood fill the log.
+
+    Each refused INVITE or SUBSCRIBE used to get its own warning, so a
+    stream of forged requests meant a stream of log lines (and CPU to write
+    them). Now the first few in each minute are logged in full, then one
+    line says how many more there were."""
+
+    WINDOW_S = 60
+    DETAILED = 5
+
+    def __init__(self, logger=log, clock=time.monotonic):
+        self._log = logger
+        self._clock = clock
+        self._start = None
+        self._count = 0
+
+    def refused(self, message: str, *args):
+        self._roll(self._clock())
+        self._count += 1
+        if self._count <= self.DETAILED:
+            self._log.warning(message, *args)
+        elif self._count == self.DETAILED + 1:
+            self._log.warning("Many requests refused: only counting them for the next %s s",
+                              self.WINDOW_S)
+
+    def flush(self):
+        """Write the summary once the minute is over (called often)."""
+        if self._count:
+            self._roll(self._clock())
+
+    def _roll(self, now: float):
+        if self._start is not None and now - self._start < self.WINDOW_S:
+            return
+        if self._count > self.DETAILED:
+            self._log.warning("Refused %s more requests in the last %s s",
+                              self._count - self.DETAILED, self.WINDOW_S)
+        self._start, self._count = now, 0

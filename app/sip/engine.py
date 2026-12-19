@@ -32,7 +32,7 @@ from app.sip.errors import SipError  # noqa: F401  (re-exported for callers)
 from app.sip.intercom import AutoKind, classify_auto_answer, media_from
 from app.sip.mwi import parse_message_summary, sip_body
 from app.sip.registration import RegState, reg_state_from_response
-from app.sip.trust import PbxTrust, check_dial_string, is_display_name, is_host, uri_host
+from app.sip.trust import PbxTrust, RefusalLog, check_dial_string, is_display_name, is_host, uri_host
 
 log = logging.getLogger(__name__)
 pjsip_log = logging.getLogger("pjsip")
@@ -171,10 +171,14 @@ class _Account(pj.Account):
 
     def onIncomingSubscribe(self, prm):
         # Someone wants to watch our presence. PJSIP says yes to anyone by
-        # default, which tells strangers when we're on the phone.
-        if not self._engine._from_pbx(prm.rdata.srcAddress, "SUBSCRIBE"):
-            prm.code = SIP_FORBIDDEN
-            prm.reason = "Forbidden"
+        # default, which tells strangers when we're on the phone. FusionPBX
+        # never subscribes to a phone (it learns our status from our
+        # PUBLISH), and over UDP a SUBSCRIBE "from the PBX" can be forged,
+        # with our NOTIFYs then going wherever its Contact says. So: no one.
+        self._engine._refusals.refused("Refused SUBSCRIBE from %s: phones don't take subscriptions",
+                                       prm.rdata.srcAddress)
+        prm.code = SIP_FORBIDDEN
+        prm.reason = "Forbidden"
 
     def onMwiInfo(self, prm):
         # A message-summary NOTIFY (subscribed, or sent unasked by the PBX).
@@ -204,7 +208,8 @@ class _Call(pj.Call):
         # A REFER sent *to* us asks this phone to dial prm.dstUri. PJSIP
         # would do it without asking; transfers here are always made by the
         # PBX on our behalf, so a REFER arriving is never something we want.
-        log.warning("Call %s: declined a REFER asking us to call %s", self.getId(), prm.dstUri)
+        self._engine._refusals.refused("Call %s: declined a REFER asking us to call %s",
+                                       self.getId(), prm.dstUri)
         prm.statusCode = SIP_DECLINE
 
     def onCallReplaceRequest(self, prm):
@@ -277,12 +282,14 @@ class SipEngine:
         self._placeholder_tp = None  # transport slot 0, see _create_placeholder_transport
         self._retiring = []       # [(_Account, deadline)]: replaced, still unregistering
         self._trust = PbxTrust()  # addresses allowed to send us requests
+        self._refusals = RefusalLog()   # warnings for refused requests, flood-limited
         self._pbx_only = True     # refuse requests from anyone but the PBX
         self._extra_hosts = []    # [phone] trusted_hosts
 
     def set_security(self, pbx_only: bool, extra_hosts: list[str]):
-        """pbx_only: refuse calls and subscriptions from any address but the
-        PBX's. Auto-answer always needs the PBX, whatever this says."""
+        """pbx_only: refuse calls from any address but the PBX's.
+        Auto-answer always needs the PBX, whatever this says, and presence
+        SUBSCRIBEs are refused from everyone."""
         self._pbx_only = pbx_only
         self._extra_hosts = list(extra_hosts)
         if self._account_config is not None:
@@ -293,7 +300,7 @@ class SipEngine:
         if self._trust.is_trusted(src_address):
             return True
         if self._pbx_only:
-            log.warning("Refused %s from %s: not the PBX", what, src_address)
+            self._refusals.refused("Refused %s from %s: not the PBX", what, src_address)
             return False
         return True
 
@@ -912,7 +919,7 @@ class SipEngine:
         callback can crash); its ENDED state is ignored by the service."""
         ci = call.getInfo()
         self._calls[ci.id] = call
-        log.warning("Refused a call from %s with %s: %s", ci.remoteUri, status_code, why)
+        self._refusals.refused("Refused a call from %s with %s: %s", ci.remoteUri, status_code, why)
         self.hangup(ci.id, status_code)
 
     def _incoming_call(self, call, invite: str, src_address: str = ""):
@@ -925,13 +932,14 @@ class SipEngine:
         auto = classify_auto_answer(invite)
         if auto is not None and not from_pbx:
             # Anyone can write an auto-answer header; only the PBX is obeyed.
-            log.warning("Ignored an auto-answer request from %s: not the PBX", src_address)
+            self._refusals.refused("Ignored an auto-answer request from %s: not the PBX", src_address)
             auto = None
         if auto is not None and not media_from(invite, self._trust.addresses()):
             # A genuine page/intercom's audio is relayed by the PBX. One naming
             # another address is most likely a UDP INVITE faked to come from
             # the PBX (see app/sip/intercom.py): let it ring like a normal call.
-            log.warning("Ignored an auto-answer request from %s: its audio isn't the PBX's", src_address)
+            self._refusals.refused("Ignored an auto-answer request from %s: its audio isn't the PBX's",
+                                   src_address)
             auto = None
         if auto is not None:
             # Only the account's own transport is open (see
@@ -1028,6 +1036,7 @@ class SipEngine:
         self._ep.libHandleEvents(0)
         self._stop_key_tone()
         self._finish_retiring()
+        self._refusals.flush()
 
     def shutdown(self):
         """Hang up, unregister and tear down PJSIP. Safe to call if never started."""

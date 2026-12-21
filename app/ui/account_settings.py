@@ -17,11 +17,13 @@ SRTP_CHOICES = (("Required", "required"), ("Optional", "optional"), ("Off", "off
 INTRO = ("The extension details from your PBX administrator (in FusionPBX: "
          "Accounts → Extensions → your extension).")
 SAVED_HINT = "Saved to settings.toml, readable only by you."
+TLS_ONLY_HINT = "Only used with Connection: TLS (encrypted)."
 UNENCRYPTED_HINT = {
     "udp": "Not encrypted: anyone on the network can listen to calls, and requests "
-           "can be faked to look like they came from the PBX. Use TLS if your PBX offers it.",
+           "can be faked to look like they came from the PBX. Use TLS if your PBX "
+           "offers it (Call encryption below needs TLS).",
     "tcp": "Not encrypted: anyone on the network can listen to calls. "
-           "Use TLS if your PBX offers it.",
+           "Use TLS if your PBX offers it (Call encryption below needs TLS).",
 }
 
 
@@ -134,11 +136,15 @@ class AccountDialog(QDialog):
         tls = account.transport == "tls"
         for widget in self._tls_widgets:
             widget.setEnabled(tls)
+            # Say why it's greyed out: SRTP keys travel in the SIP messages,
+            # so encryption and certificates only make sense over TLS.
+            widget.setToolTip("" if tls else TLS_ONLY_HINT)
         hint = UNENCRYPTED_HINT.get(account.transport, "")
         self._transport_hint.setText(hint)
         self._transport_hint.setVisible(bool(hint))
         ca_ok = not (tls and account.tls_ca_file) or Path(account.tls_ca_file).expanduser().is_file()
-        self._ca_file.setToolTip("" if ca_ok else "File not found")
+        if tls:
+            self._ca_file.setToolTip("" if ca_ok else "File not found")
         # The same checks as loading settings.toml, so a saved account can
         # never stop the app from starting (or slip odd characters into SIP).
         problem = ""

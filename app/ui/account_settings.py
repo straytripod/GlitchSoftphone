@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
 )
 
@@ -55,6 +55,9 @@ class AccountDialog(QDialog):
         self._auth_username = QLineEdit(account.auth_username)
         self._auth_username.setPlaceholderText("Same as the extension")
         self._port = QSpinBox()
+        # A port is typed, not stepped; and the themed box drew its arrow
+        # buttons as stray lines.
+        self._port.setButtonSymbols(QAbstractSpinBox.NoButtons)
         self._port.setRange(0, 65535)
         self._port.setSpecialValueText("Default")   # 0 = 5060, or 5061 for TLS
         self._port.setValue(account.port)

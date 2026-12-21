@@ -126,7 +126,7 @@ QPushButton {{
 }}
 QPushButton:hover {{ background: {p.hover}; }}
 QPushButton:pressed, QPushButton:checked {{ background: {p.selection}; border-color: {p.accent}; }}
-QPushButton:disabled {{ color: {p.muted}; background: transparent; }}
+QPushButton:disabled {{ color: {p.muted}; background: transparent; border-color: {p.hover}; }}
 QPushButton:focus {{ border-color: {p.accent}; }}
 QPushButton[role="primary"], QPushButton[role="success"], QPushButton[role="danger"] {{
     color: {p.on_accent}; border: none; font-weight: 600;
@@ -154,6 +154,10 @@ QLineEdit, QComboBox, QSpinBox {{
     selection-background-color: {p.accent}; selection-color: {p.on_accent};
 }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {p.accent}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+    background: {p.window}; color: {p.muted}; border-color: {p.hover};
+}}
+QCheckBox:disabled {{ color: {p.muted}; }}
 QLineEdit[role="dial"] {{ font-size: 14pt; padding: 9px 14px; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}
 QComboBox::down-arrow {{ image: url("{(ICON_DIR / p.chevron).as_posix()}"); width: 12px; height: 12px; }}

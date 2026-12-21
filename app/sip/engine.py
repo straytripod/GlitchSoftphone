@@ -423,17 +423,30 @@ class SipEngine:
         return self._transports[key]
 
     def _create_placeholder_transport(self):
-        """A UDP transport on 127.0.0.1 that no account uses, created first so
-        it holds transport slot 0 for the app's whole life.
+        """A transport no account uses, created first so it holds transport
+        slot 0 for the app's whole life.
 
         PJSIP aborts the app (an assertion in pjsua_acc_add) if an account is
         created while slot 0 is empty. Keeping this one there lets the real
         transports be opened and closed in any order when the account
         changes. It only listens on this computer, and requests from it are
         refused by the PBX-only check like any other stranger's.
+
+        It is IPv6 (::1) on purpose: accounts use IPv4 transports, and PJSIP
+        sends the presence PUBLISH on *any* transport of the right type (it
+        doesn't pin PUBLISH to the account's transport). An IPv4 UDP
+        placeholder was picked for UDP accounts, and PUBLISH from 127.0.0.1
+        to the PBX failed ("Invalid argument"): colleagues never saw our status.
         """
         tcfg = pj.TransportConfig()
         tcfg.port = 0
+        tcfg.boundAddress = "::1"
+        try:
+            self._placeholder_tp = self._ep.transportCreate(pj.PJSIP_TRANSPORT_UDP6, tcfg)
+            return
+        except pj.Error as e:
+            log.warning("No IPv6 loopback (%s); presence may not publish on a UDP account",
+                        e.info())
         tcfg.boundAddress = "127.0.0.1"
         self._placeholder_tp = self._ep.transportCreate(pj.PJSIP_TRANSPORT_UDP, tcfg)
 

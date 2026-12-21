@@ -122,9 +122,15 @@ Questions from the community about the PJSIP DNS advisory
 - **Presence SUBSCRIBE:** refused from everyone. FusionPBX learns the
   phone's status from its PUBLISH, and a SUBSCRIBE forged over UDP could
   have sent our status updates to someone else.
-- **Floods of INVITEs:** refused requests are logged in full for the first
-  5 each minute, then counted in one summary line. A call still ringing
-  after 3 minutes is ended, so forged calls can't hold the four call slots.
+- **Floods of INVITEs:** a burst of about 35 INVITEs crashed 0.1.5 and
+  earlier. PJSIP opens audio sockets for every INVITE before the app can
+  refuse it, ran out of its 64 socket slots, and its debug build aborts on
+  that check. 0.1.6 builds PJSIP in release mode (`PJ_DEBUG 0`: a failed
+  check refuses that one call instead of stopping the app) with 256 slots;
+  tested with bursts of hundreds of forged INVITEs. Refused requests are
+  logged in full for the first 5 each minute, then counted in one summary
+  line. A call still ringing after 3 minutes is ended, so forged calls
+  can't hold the four call slots.
 - **New accounts start on TLS + SRTP**, and the Account window says what
   UDP and TCP leave open. TLS closes all of the gaps above: a connection's
   sender can't be faked from off the path.

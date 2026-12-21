@@ -81,3 +81,29 @@ def parse_remote(uri: str) -> Remote:
 def format_remote(uri: str) -> str:
     """'"Front Desk" <sip:102@192.0.2.10>'  ->  'Front Desk (102)'"""
     return str(parse_remote(uri))
+
+
+# PJSIP refuses an incoming INVITE whose audio offer it can't accept (SRTP
+# required on one side and not offered on the other, or no common codec)
+# inside its own media setup, with 488, and never tells the application.
+# The only trace is this ERROR line in its log; status 170488 is
+# PJSIP_ERRNO_FROM_SIP_STATUS(488), raised while negotiating an offer we
+# *received* (our own calls' failures arrive as a normal call end).
+def is_refused_incoming(log_line: str) -> bool:
+    return "Error initializing media channel" in log_line and "status=170488" in log_line
+
+
+def refused_call_text(transport: str, srtp_mode: str) -> str:
+    """What to tell the user about an incoming call PJSIP refused (488)."""
+    if transport != "tls":
+        hint = ("The PBX probably sent encrypted-only audio, which needs a TLS "
+                "connection (Settings → Account…), or the PBX's setting for this "
+                "extension (FusionPBX: Dial String, rtp_secure_media) changed.")
+    elif srtp_mode == "required":
+        hint = ("The PBX probably sent unencrypted audio, and this account requires "
+                "encryption (Settings → Account… → Advanced → Call encryption). In "
+                "FusionPBX, the extension's Dial String needs "
+                "rtp_secure_media_outbound=true.")
+    else:
+        hint = "The PBX and this phone have no audio format in common."
+    return f"An incoming call couldn't connect: its audio settings don't match. {hint}"

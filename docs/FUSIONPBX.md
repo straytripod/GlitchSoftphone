@@ -475,6 +475,12 @@ This is FusionPBX's default dial string with `rtp_secure_media_outbound=true`
 added at the start. Only set it on extensions that use TLS. A phone on
 plain UDP would refuse these calls.
 
+**If the app says "An incoming call couldn't connect: its audio settings
+don't match":** the dial string and the app disagree about encryption. On
+UDP or TCP, take `rtp_secure_media_outbound=true` out of the extension's
+dial string. On TLS with encryption required, put it in. The app can't
+tell who was calling: the call is refused before it rings.
+
 Encryption covers the path between the app and the PBX. A call to a phone
 that doesn't use encryption is unencrypted on that phone's side.
 

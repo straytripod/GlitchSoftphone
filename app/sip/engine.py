@@ -12,6 +12,7 @@ a number someone else chose), and every number, server and display name is
 checked before it goes into a SIP URI.
 """
 
+import collections
 import dataclasses
 import logging
 import time
@@ -27,7 +28,8 @@ from app.sip.audio import MIC_DEV, RINGER_DEV, SPEAKER_DEV, install_alsa_config
 from app.sip.blf import BlfState, BlfStatus, notify_body, parse_dialog_info
 from app.sip.certs import system_ca_file
 from app.sip.codecs import codec_priorities
-from app.sip.calls import CallState, MediaState, parse_remote, redact_secrets, refer_target
+from app.sip.calls import (CallState, MediaState, is_refused_incoming, parse_remote, redact_secrets,
+                           refer_target)
 from app.sip.errors import SipError  # noqa: F401  (re-exported for callers)
 from app.sip.intercom import AutoKind, classify_auto_answer, media_from
 from app.sip.mwi import parse_message_summary, sip_body
@@ -73,7 +75,15 @@ def _tls_config(account: AccountConfig) -> pj.TlsConfig:
 class _PjLogWriter(pj.LogWriter):
     """Forward PJSIP's own log lines into Python logging."""
 
+    def __init__(self):
+        super().__init__()
+        # Incoming calls PJSIP refused by itself (see is_refused_incoming).
+        # A deque: PJSIP may log from its media threads; poll() drains it.
+        self.refused_calls = collections.deque(maxlen=10)
+
     def write(self, entry):
+        if entry.level <= 1 and is_refused_incoming(entry.msg):
+            self.refused_calls.append(time.monotonic())
         if entry.level <= 1:
             level = logging.ERROR
         elif entry.level == 2:
@@ -278,6 +288,7 @@ class SipEngine:
         self.on_blf = lambda number, status: None
         self.on_presence = lambda number, presence: None
         self.on_mwi = lambda mailbox: None
+        self.on_call_refused = lambda: None   # PJSIP refused an incoming call (488)
         self._buddies = {}        # number -> [_Buddy]: lamp, and presence if wanted
         self._resub = Resubscriber()   # retries for subscriptions the PBX ended
         self._transports = {}     # (transport, TLS settings) -> PJSIP transport id
@@ -1081,6 +1092,9 @@ class SipEngine:
         self._finish_retiring()
         self._refusals.flush()
         self._retry_subscriptions()
+        while self._log_writer.refused_calls:
+            self._log_writer.refused_calls.popleft()
+            self.on_call_refused()
 
     def shutdown(self):
         """Hang up, unregister and tear down PJSIP. Safe to call if never started."""

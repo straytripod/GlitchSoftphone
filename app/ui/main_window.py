@@ -363,6 +363,7 @@ class MainWindow(QMainWindow):
         phone.incoming_call.connect(self._show_incoming)
         phone.auto_answered.connect(self._show_auto_answered)
         phone.call_ended.connect(self._show_ended)
+        phone.call_refused.connect(self._show_refused)
         phone.call_logged.connect(self._count_missed)
         phone.web_cert_untrusted.connect(self._ask_trust)
         phone.routing_changed.connect(self._show_routing)
@@ -880,6 +881,11 @@ class MainWindow(QMainWindow):
     def _show_ended(self, remote, reason: str):
         self._last_ended = ended_text(remote, reason)
         self._refresh()
+
+    def _show_refused(self, text: str):
+        self._last_ended = text
+        self._refresh()
+        self._notify("Call couldn't connect", text)
 
     def _refresh(self):
         """Redraw the call list and buttons from the service's current calls."""

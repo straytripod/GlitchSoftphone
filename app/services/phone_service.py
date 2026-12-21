@@ -19,6 +19,7 @@ even when the window is hidden; and the call is hung up after
 """
 
 import logging
+import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -40,7 +41,7 @@ from app.park import dial_code, free_slot, is_occupied, lamp_uri, slot_numbers
 from app.history import CallHistory, CallRecord, CallTracker, Direction
 from app.sip.audio import AudioDevice, list_devices
 from app.sip.blf import BlfState, BlfStatus
-from app.sip.calls import DTMF_DIGITS, CallState, MediaState, Remote
+from app.sip.calls import DTMF_DIGITS, CallState, MediaState, Remote, refused_call_text
 from app.sip.errors import SipError
 from app.sip.intercom import AutoAnswer, AutoKind
 from app.sip.mwi import Mailbox
@@ -60,6 +61,10 @@ MAX_CALLS = 4   # PJSIP's default limit on simultaneous calls
 # that would otherwise hold the call slots and make real calls get busy.
 MAX_RING_MS = 3 * 60 * 1000
 TEMPORARILY_UNAVAILABLE = 480
+# At most one "a call couldn't connect" notice per this long. PJSIP refuses
+# such calls before our PBX check, so anyone could otherwise make the phone
+# pop up notices at will.
+REFUSED_NOTICE_GAP_S = 10 * 60
 DIRECTORY_REFRESH_MS = 60 * 60 * 1000   # names change rarely: re-read hourly
 
 
@@ -162,6 +167,9 @@ class PhoneService(QObject):
     # (fingerprint, changed) the PBX web certificate isn't trusted; changed =
     # it differs from the one trusted before. Answer with trust_web_cert().
     web_cert_untrusted = Signal(str, bool)
+    # (text) an incoming call was refused by PJSIP before it could ring
+    # (audio settings don't match the PBX's); text says what to check
+    call_refused = Signal(str)
 
     def __init__(self, config: AppConfig, history: CallHistory, engine=None,
                  fetcher=None, contact_book: ContactBook | None = None, parent=None):
@@ -179,6 +187,8 @@ class PhoneService(QObject):
         self._engine.on_blf = self._on_blf
         self._engine.on_presence = self._on_presence
         self._engine.on_mwi = self._on_mwi
+        self._engine.on_call_refused = self._on_call_refused
+        self._last_refused_notice = None   # time.monotonic() of the last notice
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(POLL_INTERVAL_MS)
         self._poll_timer.timeout.connect(self._engine.poll)
@@ -810,6 +820,17 @@ class PhoneService(QObject):
     def check_voicemail(self) -> int | None:
         """Call my own mailbox (FusionPBX *97: it asks for the voicemail PIN)."""
         return self.dial(self._config.phone.voicemail_code)
+
+    def _on_call_refused(self):
+        account = self._config.account
+        text = refused_call_text(account.transport, account.srtp_mode)
+        log.warning("%s", text)
+        now = time.monotonic()
+        if (self._last_refused_notice is not None
+                and now - self._last_refused_notice < REFUSED_NOTICE_GAP_S):
+            return
+        self._last_refused_notice = now
+        self.call_refused.emit(text)
 
     def _on_mwi(self, mailbox: Mailbox):
         if mailbox != self.mailbox:

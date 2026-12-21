@@ -565,6 +565,12 @@ class SipEngine:
         status = pj.PresenceStatus()
         status.status = pj.PJSUA_BUDDY_STATUS_ONLINE
         status.activity = _ACTIVITIES[activity]
+        # An RPID id makes PJSIP always send <rpid:activities> ("unknown" for
+        # a plain status). Without it FreeSWITCH uses the note as the activity
+        # and passes "<rpid:In Office/>" to everyone watching us: invalid XML,
+        # which PJSIP refuses (488) and then drops its subscription, so
+        # colleagues saw us as unavailable.
+        status.rpidId = "status"
         status.note = note
         try:
             self._account.setOnlineStatus(status)

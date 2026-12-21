@@ -317,6 +317,11 @@ class MainWindow(QMainWindow):
 
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        # A permanent label, not showMessage(): Qt erases a status-bar message
+        # whenever the pointer passes over a menu item, and the registration
+        # state only comes again when it changes.
+        self._reg_label = QLabel("")
+        self._status.addWidget(self._reg_label, 1)
 
         phone_menu = self.menuBar().addMenu("&Phone")
         refresh_action = phone_menu.addAction("&Refresh from PBX", self._refresh_from_pbx)
@@ -831,7 +836,7 @@ class MainWindow(QMainWindow):
         if state is RegState.FAILED and detail:
             text += f": {detail}"
         self._reg_text = text
-        self._status.showMessage(text)
+        self._reg_label.setText(text)
         if self._tray is not None:
             self._tray.setToolTip(f"{APP_NAME}: {text}")
 

@@ -24,9 +24,19 @@ fi
 
 cd "$PJ_DIR"
 
-# Compile-time options. Audio only: no video support compiled in.
+# Compile-time options (keep the same in packaging/appimage/build-inside.sh
+# and the Flatpak manifest):
+# - audio only: no video support compiled in;
+# - PJ_DEBUG 0: a failed internal check is logged and that one operation
+#   fails, instead of aborting the whole app. PJSIP opens two sockets for
+#   every incoming INVITE before the app can refuse it, so a burst of forged
+#   INVITEs used to run its socket table dry and kill the app (debug builds
+#   abort on that check);
+# - 256 sockets instead of 64, so ordinary bursts don't reach the limit.
 cat > pjlib/include/pj/config_site.h <<'EOF'
 #define PJMEDIA_HAS_VIDEO 0
+#define PJ_DEBUG 0
+#define PJ_IOQUEUE_MAX_HANDLES 256
 EOF
 
 # -fPIC: the static PJSIP libraries get linked into a Python extension module

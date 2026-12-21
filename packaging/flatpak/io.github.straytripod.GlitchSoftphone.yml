@@ -60,12 +60,14 @@ modules:
         url: https://downloads.sourceforge.net/project/swig/swig/swig-4.3.1/swig-4.3.1.tar.gz
         sha256: 44fc829f70f1e17d635a2b4d69acab38896699ecc24aa023e516e0eabbec61b8
 
-  # SIP and audio engine, same options as scripts/build-pjsip.sh (audio only).
+  # SIP and audio engine, same options as scripts/build-pjsip.sh (audio only,
+  # release checks, 256 sockets).
   # PJSIP's own libraries are linked statically into the Python module.
   - name: pjsua2
     buildsystem: simple
     build-commands:
-      - echo '#define PJMEDIA_HAS_VIDEO 0' > pjlib/include/pj/config_site.h
+      - printf '#define PJMEDIA_HAS_VIDEO 0\n#define PJ_DEBUG 0\n#define PJ_IOQUEUE_MAX_HANDLES 256\n'
+          > pjlib/include/pj/config_site.h
       - ./configure CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC"
           --disable-video --disable-sdl --disable-ffmpeg --disable-v4l2
           --disable-openh264 --disable-vpx --disable-libyuv --disable-upnp

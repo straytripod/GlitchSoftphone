@@ -76,8 +76,9 @@ echo "=== PySide6 ==="
 echo "=== PJSIP $PJ_VERSION ==="
 tar -xzf "/cache/pjproject-$PJ_VERSION.tar.gz" -C "$WORK"
 cd "$WORK/pjproject-$PJ_VERSION"
-echo '#define PJMEDIA_HAS_VIDEO 0' > pjlib/include/pj/config_site.h
-# Same options as scripts/build-pjsip.sh (audio only).
+# Same options as scripts/build-pjsip.sh (audio only, release checks, 256 sockets).
+printf '#define PJMEDIA_HAS_VIDEO 0\n#define PJ_DEBUG 0\n#define PJ_IOQUEUE_MAX_HANDLES 256\n' \
+    > pjlib/include/pj/config_site.h
 ./configure CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC" \
     --disable-video --disable-sdl --disable-ffmpeg --disable-v4l2 \
     --disable-openh264 --disable-vpx --disable-libyuv --disable-upnp > /dev/null

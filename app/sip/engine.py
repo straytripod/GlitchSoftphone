@@ -32,6 +32,7 @@ from app.sip.errors import SipError  # noqa: F401  (re-exported for callers)
 from app.sip.intercom import AutoKind, classify_auto_answer, media_from
 from app.sip.mwi import parse_message_summary, sip_body
 from app.sip.registration import RegState, reg_state_from_response
+from app.sip.resubscribe import Resubscriber
 from app.sip.trust import PbxTrust, RefusalLog, check_dial_string, is_display_name, is_host, uri_host
 
 log = logging.getLogger(__name__)
@@ -278,6 +279,7 @@ class SipEngine:
         self.on_presence = lambda number, presence: None
         self.on_mwi = lambda mailbox: None
         self._buddies = {}        # number -> [_Buddy]: lamp, and presence if wanted
+        self._resub = Resubscriber()   # retries for subscriptions the PBX ended
         self._transports = {}     # (transport, TLS settings) -> PJSIP transport id
         self._placeholder_tp = None  # transport slot 0, see _create_placeholder_transport
         self._retiring = []       # [(_Account, deadline)]: replaced, still unregistering
@@ -521,15 +523,48 @@ class SipEngine:
     def unwatch(self, number: str):
         """Stop watching one extension (deleting a buddy unsubscribes it)."""
         self._buddies.pop(number, None)
+        self._resub.forget((number, False))
+        self._resub.forget((number, True))
 
     def unwatch_all(self):
         # Deleting a pj.Buddy unsubscribes it (SUBSCRIBE with Expires: 0).
         self._buddies.clear()
+        self._resub.forget()
+
+    def _track_subscription(self, buddy, info) -> bool:
+        """Note whether a lamp/presence subscription works; schedule a retry
+        if the PBX ended it. Returns True if it has ended."""
+        key = (buddy.number, buddy.presence)
+        if info.subState == pj.PJSIP_EVSUB_STATE_TERMINATED:
+            if self._account is not None and buddy in self._buddies.get(buddy.number, ()):
+                delay = self._resub.ended(key)
+                log.info("%s subscription to %s ended (%s %s); retrying in %.0f s",
+                         "Presence" if buddy.presence else "BLF", buddy.number,
+                         info.subTermCode, info.subTermReason, delay)
+            return True
+        if info.subState == pj.PJSIP_EVSUB_STATE_ACTIVE:
+            self._resub.working(key)
+        return False
+
+    def _retry_subscriptions(self):
+        for number, presence in self._resub.take_due():
+            if self._account is None:
+                return
+            buddy = next((b for b in self._buddies.get(number, ()) if b.presence == presence), None)
+            if buddy is None:
+                continue   # the lamp was removed meanwhile
+            try:
+                if presence:
+                    buddy.subscribePresence(True)
+                else:
+                    buddy.subscribeDlgEvent(True)
+            except pj.Error as e:
+                log.warning("Resubscribing to %s failed: %s", number, e.info())
 
     def _blf_event(self, buddy, event):
         try:
-            if buddy.getInfo().subState == pj.PJSIP_EVSUB_STATE_TERMINATED:
-                # Refused or expired; PJSIP retries by itself later.
+            if self._track_subscription(buddy, buddy.getInfo()):
+                # Refused or ended: retried by _retry_subscriptions.
                 self.on_blf(buddy.number, BlfStatus(BlfState.UNKNOWN))
                 return
         except pj.Error:
@@ -547,7 +582,9 @@ class SipEngine:
         self.on_blf(buddy.number, status)
 
     def _presence_event(self, buddy):
-        status = buddy.getInfo().presStatus
+        info = buddy.getInfo()
+        self._track_subscription(buddy, info)
+        status = info.presStatus
         online = {pj.PJSUA_BUDDY_STATUS_ONLINE: True,
                   pj.PJSUA_BUDDY_STATUS_OFFLINE: False}.get(status.status)
         presence = Presence(online, status.note or status.statusText)
@@ -1043,6 +1080,7 @@ class SipEngine:
         self._stop_key_tone()
         self._finish_retiring()
         self._refusals.flush()
+        self._retry_subscriptions()
 
     def shutdown(self):
         """Hang up, unregister and tear down PJSIP. Safe to call if never started."""

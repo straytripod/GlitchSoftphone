@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
 import dataclasses
@@ -54,13 +55,13 @@ class AccountDialog(QDialog):
         # Advanced: rarely needed, so grouped below.
         self._auth_username = QLineEdit(account.auth_username)
         self._auth_username.setPlaceholderText("Same as the extension")
-        self._port = QSpinBox()
-        # A port is typed, not stepped; and the themed box drew its arrow
-        # buttons as stray lines.
-        self._port.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self._port.setRange(0, 65535)
-        self._port.setSpecialValueText("Default")   # 0 = 5060, or 5061 for TLS
-        self._port.setValue(account.port)
+        # A plain text field, not a QSpinBox: a port is typed, not stepped,
+        # and a styled spin box without arrows shrinks its text field to 1 px
+        # on Qt before 6.12.1 (the box looked empty and couldn't be clicked).
+        # Empty = 0 = the transport's usual port (5060, or 5061 for TLS).
+        self._port = QLineEdit(str(account.port) if account.port else "")
+        self._port.setPlaceholderText("Default")
+        self._port.setValidator(QIntValidator(1, 65535, self._port))
         self._ca_file = QLineEdit(account.tls_ca_file)
         self._ca_file.setPlaceholderText("The system's trusted certificates")
         browse = QPushButton("Browse…")
@@ -109,7 +110,7 @@ class AccountDialog(QDialog):
         layout.addWidget(self._buttons)
 
         for field in (self._server, self._extension, self._ca_file, self._display_name,
-                      self._auth_username, self._password):
+                      self._auth_username, self._password, self._port):
             field.textChanged.connect(self._check)
         self._transport.currentIndexChanged.connect(self._check)
         self._check()
@@ -117,7 +118,7 @@ class AccountDialog(QDialog):
     def account(self) -> AccountConfig:
         return AccountConfig(
             server=self._server.text().strip(),
-            port=self._port.value(),
+            port=int(self._port.text() or 0),
             transport=self._transport.currentData(),
             extension=self._extension.text().strip(),
             auth_username=self._auth_username.text().strip(),

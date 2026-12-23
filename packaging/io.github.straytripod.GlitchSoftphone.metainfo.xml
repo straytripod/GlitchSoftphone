@@ -67,13 +67,20 @@
     <display_length compare="ge">768</display_length>
   </requires>
   <releases>
+    <release version="0.1.7" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Fixed: the Port box in the Account window looked empty and couldn't be clicked</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-21">
       <description>
         <ul>
           <li>Security: a burst of calls from the network can no longer crash the app</li>
           <li>Pages and intercom calls answer by themselves only when their audio comes from the PBX</li>
-          <li>Presence subscriptions sent to the phone are refused; floods of refused requests no longer fill the log</li>
-          <li>New accounts start on TLS with encrypted calls; the Account window says what UDP and TCP leave open</li>
+          <li>Requests from other devices to watch the phone's call state are refused; floods of refused requests no longer fill the log</li>
+          <li>New accounts start on TLS with encrypted calls; choosing UDP or TCP shows a warning that calls aren't encrypted</li>
           <li>A notice when an incoming call is refused because the audio settings don't match the PBX</li>
           <li>Fixed: colleagues could see each other as unavailable, and presence didn't publish over UDP</li>
           <li>Colleague lamps recover sooner after the PBX ends a subscription</li>

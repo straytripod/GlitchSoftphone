@@ -131,8 +131,10 @@ Questions from the community about the PJSIP DNS advisory
   logged in full for the first 5 each minute, then counted in one summary
   line. A call still ringing after 3 minutes is ended, so forged calls
   can't hold the four call slots.
-- **New accounts start on TLS + SRTP**, and the Account window says what
-  UDP and TCP leave open. TLS closes all of the gaps above: a connection's
+- **New accounts start on TLS + SRTP.** Choosing UDP or TCP shows a
+  warning in the Account window: calls aren't encrypted, so anyone on the
+  network can listen in, and on UDP requests can be faked to look like
+  they came from the PBX. TLS closes all of the gaps above: a connection's
   sender can't be faked from off the path.
 
 What UDP still allows: someone on the LAN who learns the phone's port can
